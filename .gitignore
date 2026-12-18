@@ -1,0 +1,6 @@
+/vendor/
+/vendor-bin/*/vendor/
+
+/.phpunit.cache/
+/infection.html
+/infection.log

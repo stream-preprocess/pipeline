@@ -1,0 +1,32 @@
+{
+    "name": "stream-preprocess/pipeline",
+    "description": "A composable stream preprocessing pipeline for PHP",
+    "license": "MIT",
+    "require": {
+        "php": "^8.3"
+    },
+    "require-dev": {
+        "bamarni/composer-bin-plugin": "^1.9"
+    },
+    "autoload": {
+        "psr-4": {
+            "StreamPreprocess\\Pipeline\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "StreamPreprocess\\Pipeline\\": "tests/"
+        }
+    },
+    "extra": {
+        "bamarni-bin": {
+            "bin-links": true,
+            "forward-command": false
+        }
+    },
+    "config": {
+        "allow-plugins": {
+            "bamarni/composer-bin-plugin": true
+        }
+    }
+}
