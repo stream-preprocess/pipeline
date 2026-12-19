@@ -179,7 +179,20 @@ final class Pipe
             return null;
         }
 
-        return static fn (StreamRequest $request): StreamResponse => self::processHandlers($request, $handlers);
+        return static fn (StreamRequest $request): StreamResponse => self::processHandlers($request, $handlers, self::nativeLoader());
+    }
+
+    /**
+     * @internal
+     */
+    public static function process(StreamRequest $request, HandlerInterface $loader): StreamResponse
+    {
+        $handlers = self::matchingHandlers($request->path);
+        if ($handlers === []) {
+            return $loader->handle($request);
+        }
+
+        return self::processHandlers($request, $handlers, $loader);
     }
 
     /**
@@ -197,7 +210,7 @@ final class Pipe
     /**
      * @phpstan-param list<handler> $handlers
      */
-    private static function processHandlers(StreamRequest $request, array $handlers): StreamResponse
+    private static function processHandlers(StreamRequest $request, array $handlers, HandlerInterface $loader): StreamResponse
     {
         foreach ($handlers as $item) {
             if ($item['kind'] === 'before') {
@@ -211,7 +224,7 @@ final class Pipe
                 $transformers[] = $item['callback'];
             }
         }
-        $terminal = self::createTerminal($transformers);
+        $terminal = self::createTerminal($transformers, $loader);
         foreach (array_reverse($handlers) as $item) {
             if ($item['kind'] === 'middleware') {
                 $terminal = self::wrapMiddleware($item['callback'], $terminal);
@@ -224,20 +237,36 @@ final class Pipe
     /**
      * @param list<TransformerInterface|Closure(StreamResponse): StreamResponse> $transformers
      */
-    private static function createTerminal(array $transformers): HandlerInterface
+    private static function createTerminal(array $transformers, HandlerInterface $loader): HandlerInterface
     {
-        return new class($transformers) implements HandlerInterface {
+        return new class($transformers, $loader) implements HandlerInterface {
             /**
              * @param list<TransformerInterface|Closure(StreamResponse): StreamResponse> $transformers
              */
             public function __construct(
                 private array $transformers,
+                private HandlerInterface $loader,
             ) {
             }
 
             public function handle(StreamRequest $request): StreamResponse
             {
-                $response = StreamResponse::fromLazy(static function () use ($request) {
+                $response = $this->loader->handle($request);
+                foreach ($this->transformers as $callback) {
+                    $response = $callback instanceof TransformerInterface ? $callback->transform($response) : $callback($response);
+                }
+
+                return $response;
+            }
+        };
+    }
+
+    private static function nativeLoader(): HandlerInterface
+    {
+        return new class() implements HandlerInterface {
+            public function handle(StreamRequest $request): StreamResponse
+            {
+                return StreamResponse::fromLazy(static function () use ($request) {
                     $stream = FileStreamWrapper::nativeOpen($request->path, $request->mode, $request->options, $request->context);
                     if ($stream === false) {
                         throw new NativeStreamOpenException();
@@ -245,11 +274,6 @@ final class Pipe
 
                     return $stream;
                 });
-                foreach ($this->transformers as $callback) {
-                    $response = $callback instanceof TransformerInterface ? $callback->transform($response) : $callback($response);
-                }
-
-                return $response;
             }
         };
     }
