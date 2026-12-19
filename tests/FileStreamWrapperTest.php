@@ -94,14 +94,18 @@ final class FileStreamWrapperTest extends TestCase
         $this->assertSame(4, file_put_contents($path, 'data'));
         $previous = get_include_path();
         set_include_path(dirname($path) . PATH_SEPARATOR . $previous);
+        $name = basename($path);
+        $context = $withContext ? stream_context_create([
+            'file' => [
+                'marker' => 'explicit',
+            ],
+        ]) : null;
+        $native = $context === null ? fopen($name, 'rb', true) : fopen($name, 'rb', true, $context);
+        $this->assertNotFalse($native);
+        $expectedOptions = stream_context_get_options($native);
+        fclose($native);
         Pipe::before(static fn (StreamRequest $request): StreamRequest => $request, pattern: Pattern::suffix($path));
         try {
-            $name = basename($path);
-            $context = $withContext ? stream_context_create([
-                'file' => [
-                    'marker' => 'explicit',
-                ],
-            ]) : null;
             $this->assertFalse(@FileStreamWrapper::nativeOpen($name, 'rb'));
             $this->assertFalse(@FileStreamWrapper::nativeOpen($name, 'rb', 0, $context));
             $this->assertFalse(@FileStreamWrapper::nativeOpen($name, 'rb', STREAM_REPORT_ERRORS, $context));
@@ -109,13 +113,7 @@ final class FileStreamWrapperTest extends TestCase
             $this->assertNotFalse($stream);
             try {
                 $this->assertSame('data', stream_get_contents($stream));
-                if ($withContext) {
-                    $this->assertSame([
-                        'file' => [
-                            'marker' => 'explicit',
-                        ],
-                    ], stream_context_get_options($stream));
-                }
+                $this->assertSame($expectedOptions, stream_context_get_options($stream));
             } finally {
                 fclose($stream);
             }
@@ -123,6 +121,29 @@ final class FileStreamWrapperTest extends TestCase
             Pipe::reset();
             set_include_path($previous);
 
+        }
+    }
+
+    public function testNativeOpenPassesExplicitContextToStreamWrapper(): void
+    {
+        $this->assertTrue(stream_wrapper_register('pipeline-context', ContextRecordingStream::class));
+        try {
+            $context = stream_context_create([
+                'pipeline-context' => [
+                    'marker' => 'explicit',
+                ],
+            ]);
+            Pipe::before(static fn (StreamRequest $request): StreamRequest => $request);
+            $stream = FileStreamWrapper::nativeOpen('pipeline-context://source', 'rb', context: $context);
+            $this->assertNotFalse($stream);
+            try {
+                $this->assertSame($context, ContextRecordingStream::$receivedContext);
+            } finally {
+                fclose($stream);
+            }
+        } finally {
+            Pipe::reset();
+            stream_wrapper_unregister('pipeline-context');
         }
     }
 
