@@ -1,4 +1,4 @@
-# Stream Preprocess Pipeline
+# stream-preprocess/pipeline
 
 A composable `file://` read-preprocessing pipeline for PHP. It registers a single `file://` stream wrapper so multiple tools—such as macro compilers, mutation testers, instrumentation libraries, and `final`-stripping utilities—can transform the same file read without overwriting each other or modifying files on disk.
 
@@ -153,7 +153,12 @@ See the [API & Behavior Reference](docs/api.md) for all classes, interfaces, pat
 ## Documentation
 
 - [API & Behavior Reference](docs/api.md) — public API reference, execution ordering, pattern rules, stream semantics, OPcache, Fibers, and error handling.
-- [Architecture & Design](docs/DESIGN.md) — design rationale and broader ecosystem notes.
+- [Pipeline Design](docs/DESIGN.md) — design rationale for the pipeline.
+- [Architecture](https://github.com/stream-preprocess/stream-preprocess/blob/master/docs/architecture.md) — package relationships and the direction of the ecosystem.
+
+## Development
+
+See the monorepo's [contributing guide](https://github.com/stream-preprocess/stream-preprocess/blob/master/CONTRIBUTING.md) for setup and development instructions.
 
 ## License
 
