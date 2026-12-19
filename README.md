@@ -37,14 +37,7 @@ The loader opens the file when its response stream is first accessed, if it is s
 
 Requires PHP 8.3 or later and has no runtime dependencies.
 
-Until the package is published on Packagist, add its distribution repository to your project's root Composer configuration and install the development branch:
-
-```sh
-composer config repositories.stream-preprocess-pipeline vcs https://github.com/stream-preprocess/pipeline.git
-composer require stream-preprocess/pipeline:dev-master
-```
-
-After publication, install a released version with:
+Install the package with Composer:
 
 ```sh
 composer require stream-preprocess/pipeline
