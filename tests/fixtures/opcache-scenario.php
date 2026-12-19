@@ -6,7 +6,7 @@ use StreamPreprocess\Pipeline\Pattern;
 use StreamPreprocess\Pipeline\Pipe;
 use StreamPreprocess\Pipeline\StreamResponse;
 
-require dirname(__DIR__, 2) . '/vendor/autoload.php';
+require dirname(__DIR__, 5) . '/vendor/autoload.php';
 
 if (!isset($argv[1], $argv[2], $argv[3])) {
     throw new InvalidArgumentException('Expected include path, require path, and cache mode.');

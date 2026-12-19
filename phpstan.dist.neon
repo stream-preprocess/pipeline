@@ -1,12 +1,13 @@
 includes:
-	- vendor-bin/tools/vendor/phpstan/phpstan/conf/bleedingEdge.neon
+	- ../../../vendor-bin/tools/vendor/phpstan/phpstan/conf/bleedingEdge.neon
 
 parameters:
 	level: max
 	inferPrivatePropertyTypeFromConstructor: true
 	bootstrapFiles:
-		- vendor-bin/tools/vendor/symplify/easy-coding-standard/vendor/autoload.php
-		- vendor-bin/phpunit/vendor/autoload.php
+		- ../../../vendor/autoload.php
+		- ../../../vendor-bin/tools/vendor/symplify/easy-coding-standard/vendor/autoload.php
+		- ../../../vendor-bin/phpunit/vendor/autoload.php
 	paths:
 		- src/
 		- tests/

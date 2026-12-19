@@ -5,9 +5,6 @@
     "require": {
         "php": "^8.3"
     },
-    "require-dev": {
-        "bamarni/composer-bin-plugin": "^1.9"
-    },
     "autoload": {
         "psr-4": {
             "StreamPreprocess\\Pipeline\\": "src/"
@@ -18,15 +15,19 @@
             "StreamPreprocess\\Pipeline\\": "tests/"
         }
     },
-    "extra": {
-        "bamarni-bin": {
-            "bin-links": true,
-            "forward-command": false
-        }
-    },
-    "config": {
-        "allow-plugins": {
-            "bamarni/composer-bin-plugin": true
-        }
+    "scripts": {
+        "setup": [
+            "@composer --working-dir=../../.. install",
+            "@composer --working-dir=../../.. bin all install"
+        ],
+        "test": "../../../vendor/bin/phpunit",
+        "phpstan": "../../../vendor/bin/phpstan analyse",
+        "ecs": "../../../vendor/bin/ecs check",
+        "infection": "../../../vendor/bin/infection --threads=max",
+        "check": [
+            "@test",
+            "@phpstan",
+            "@ecs"
+        ]
     }
 }

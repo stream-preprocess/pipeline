@@ -13,11 +13,11 @@
     },
     "phpUnit": {
         "configDir": ".",
-        "customPath": "vendor/bin/phpunit"
+        "customPath": "../../../vendor/bin/phpunit"
     },
     "phpStan": {
         "configDir": ".",
-        "customPath": "vendor/bin/phpstan"
+        "customPath": "../../../vendor/bin/phpstan"
     },
     "staticAnalysisTool": "phpstan",
     "tmpDir": ".infection"
