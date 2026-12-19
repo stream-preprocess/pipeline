@@ -15,6 +15,7 @@ use PhpCsFixer\Fixer\Whitespace\BlankLineBeforeStatementFixer;
 use Symplify\EasyCodingStandard\Config\ECSConfig;
 
 return ECSConfig::configure()
+    ->withCache(directory: __DIR__ . '/.ecs-cache')
     ->withPaths([
         __DIR__ . '/src',
         __DIR__ . '/tests',
