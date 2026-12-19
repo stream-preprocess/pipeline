@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace StreamPreprocess\Pipeline;
 
 use Closure;
+use StreamPreprocess\Pipeline\Internal\FileWrapperState;
 use StreamPreprocess\Pipeline\Internal\NativeStreamOpenException;
 use StreamPreprocess\Pipeline\Pattern\AllOf;
 use StreamPreprocess\Pipeline\Pattern\AnyOf;
@@ -50,8 +51,6 @@ final class Pipe
     /** @phpstan-var list<handler> */
     private static array $handlers = [];
 
-    private static bool $registered = false;
-
     /**
      * @param Closure(StreamRequest): StreamRequest $before
      */
@@ -90,7 +89,7 @@ final class Pipe
      */
     private static function add(array $registration, int|Priority $priority, ?PathPatternInterface $pattern): void
     {
-        if (!self::$registered) {
+        if (!FileWrapperState::$registered) {
             class_exists(FileStreamWrapper::class);
             if (!stream_wrapper_unregister('file')) {
                 throw new \RuntimeException('Unable to unregister file wrapper.');
@@ -99,7 +98,8 @@ final class Pipe
                 stream_wrapper_restore('file');
                 throw new \RuntimeException('Unable to register file wrapper.');
             }
-            self::$registered = true;
+            FileWrapperState::$registered = true;
+            FileWrapperState::$active = true;
         }
         self::$handlers[] = $registration + [
             'priority' => $priority instanceof Priority ? $priority->value : $priority,
@@ -112,9 +112,12 @@ final class Pipe
     {
         self::$handlers = [];
         ExtRegistry::reset();
-        if (self::$registered) {
-            stream_wrapper_restore('file');
-            self::$registered = false;
+        if (FileWrapperState::$registered) {
+            if (FileWrapperState::$active) {
+                stream_wrapper_restore('file');
+            }
+            FileWrapperState::$registered = false;
+            FileWrapperState::$active = false;
         }
     }
 

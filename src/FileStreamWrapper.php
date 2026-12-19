@@ -5,7 +5,10 @@ declare(strict_types=1);
 namespace StreamPreprocess\Pipeline;
 
 use Closure;
+use Fiber;
+use StreamPreprocess\Pipeline\Internal\FileWrapperState;
 use StreamPreprocess\Pipeline\Internal\NativeStreamOpenException;
+use WeakMap;
 use function chgrp;
 use function chmod;
 use function chown;
@@ -78,7 +81,10 @@ use const STREAM_USE_PATH;
  */
 final class FileStreamWrapper
 {
-    private static bool $opening = false;
+    private static int $mainOpenDepth = 0;
+
+    /** @var WeakMap<Fiber<mixed, mixed, mixed, mixed>, int>|null */
+    private static ?WeakMap $fiberOpenDepths = null;
 
     /** @var resource */
     public mixed $context;
@@ -105,28 +111,65 @@ final class FileStreamWrapper
      */
     private static function native(Closure $operation): mixed
     {
-        stream_wrapper_restore('file');
+        $wasRegistered = FileWrapperState::$registered;
+        $inStreamOpen = self::openDepth(Fiber::getCurrent()) > 0;
+        if (!$wasRegistered && $inStreamOpen) {
+            // The native wrapper was already restored while this read was suspended.
+            return $operation();
+        }
+        if (!$wasRegistered || FileWrapperState::$active) {
+            stream_wrapper_restore('file');
+            FileWrapperState::$active = false;
+        }
 
         try {
             return $operation();
         } finally {
-            stream_wrapper_unregister('file');
-            stream_wrapper_register('file', self::class);
+            // A reset during the operation must not reinstall the pipeline wrapper.
+            if (FileWrapperState::$registered || !$wasRegistered) {
+                stream_wrapper_unregister('file');
+                stream_wrapper_register('file', self::class);
+                FileWrapperState::$active = FileWrapperState::$registered;
+            }
+        }
+    }
+
+    /**
+     * @param Fiber<mixed, mixed, mixed, mixed>|null $fiber
+     */
+    private static function openDepth(?Fiber $fiber): int
+    {
+        return $fiber === null ? self::$mainOpenDepth : (self::$fiberOpenDepths[$fiber] ?? 0);
+    }
+
+    /**
+     * @param Fiber<mixed, mixed, mixed, mixed>|null $fiber
+     */
+    private static function setOpenDepth(?Fiber $fiber, int $depth): void
+    {
+        if ($fiber === null) {
+            self::$mainOpenDepth = $depth;
+
+            return;
+        }
+        if ($depth === 0) {
+            unset(self::$fiberOpenDepths[$fiber]);
+        } else {
+            self::$fiberOpenDepths ??= new WeakMap();
+            self::$fiberOpenDepths[$fiber] = $depth;
         }
     }
 
     public function stream_open(string $path, string $mode, int $options, ?string &$opened_path): bool
     {
+        $fiber = Fiber::getCurrent();
+        $depth = self::openDepth($fiber);
+        self::setOpenDepth($fiber, $depth + 1);
         try {
-            if (self::$opening || !str_starts_with($mode, 'r') || str_contains($mode, '+')) {
+            if ($depth > 0 || !str_starts_with($mode, 'r') || str_contains($mode, '+')) {
                 $stream = self::nativeOpen($path, $mode, $options, $this->context ?? null);
             } else {
-                self::$opening = true;
-                try {
-                    $stream = Pipe::process(new StreamRequest($path, $mode, $options, context: $this->context ?? null))->getStream();
-                } finally {
-                    self::$opening = false;
-                }
+                $stream = Pipe::process(new StreamRequest($path, $mode, $options, context: $this->context ?? null))->getStream();
             }
 
             if (!is_resource($stream)) {
@@ -150,6 +193,8 @@ final class FileStreamWrapper
             return true;
         } catch (NativeStreamOpenException) {
             return false;
+        } finally {
+            self::setOpenDepth($fiber, $depth);
         }
     }
 

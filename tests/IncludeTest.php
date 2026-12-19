@@ -4,21 +4,29 @@ declare(strict_types=1);
 
 namespace StreamPreprocess\Pipeline;
 
+use Fiber;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\Attributes\UsesClass;
 use PHPUnit\Framework\TestCase;
+use StreamPreprocess\Pipeline\Internal\FileWrapperState;
+use StreamPreprocess\Pipeline\Internal\NativeStreamOpenException;
+use StreamPreprocess\Pipeline\Pattern\ExtRegistry;
 use function basename;
-use function class_exists;
 use function dirname;
+use function error_reporting;
 use function fclose;
+use function file_get_contents;
 use function file_put_contents;
 use function fopen;
 use function fwrite;
 use function get_include_path;
 use function realpath;
+use function restore_error_handler;
 use function rewind;
+use function set_error_handler;
 use function set_include_path;
+use function str_contains;
 use function str_replace;
 use function stream_get_contents;
 use function stream_wrapper_register;
@@ -26,6 +34,9 @@ use function stream_wrapper_restore;
 use function stream_wrapper_unregister;
 use function symlink;
 use function unlink;
+use const E_ALL;
+use const E_NOTICE;
+use const E_WARNING;
 use const PATH_SEPARATOR;
 
 #[CoversClass(FileStreamWrapper::class)]
@@ -40,18 +51,130 @@ use const PATH_SEPARATOR;
 final class IncludeTest extends TestCase
 {
     use CreatesTemporaryFiles;
+    use EnsuresClassesLoaded;
 
     protected function tearDown(): void
     {
         Pipe::reset();
     }
 
+    public function testResetHasRestoredTheNativeWrapper(): void
+    {
+        $this->ensureClassesLoaded([
+            FileWrapperState::class,
+            ExtRegistry::class,
+            FileStreamWrapper::class,
+            Pipe::class,
+        ]);
+        $notice = new class() {
+            public bool $alreadyNative = false;
+        };
+        $reporting = error_reporting(E_ALL);
+        set_error_handler(static function (int $level, string $message) use ($notice): bool {
+            if ($level === E_NOTICE && str_contains($message, 'was never changed')) {
+                $notice->alreadyNative = true;
+            }
+
+            return true;
+        });
+        try {
+            Pipe::before(static fn (StreamRequest $request): StreamRequest => $request);
+            Pipe::reset();
+            stream_wrapper_restore('file');
+        } finally {
+            restore_error_handler();
+            error_reporting($reporting);
+        }
+        $this->assertTrue($notice->alreadyNative);
+    }
+
+    public function testNativeOpenFromWrapperBypassesRegisteredWrapper(): void
+    {
+        $path = $this->createTemporaryFile('pipeline-native-guard-');
+        $this->assertSame(4, file_put_contents($path, 'data'));
+        $this->ensureClassesLoaded([
+            FileWrapperState::class,
+            ExtRegistry::class,
+            FileStreamWrapper::class,
+            NativeOpenGuard::class,
+        ]);
+        Pipe::before(static fn (StreamRequest $request): StreamRequest => $request);
+        try {
+            $removed = stream_wrapper_unregister('file');
+            $guardRegistered = stream_wrapper_register('file', NativeOpenGuard::class);
+            $wrapper = new FileStreamWrapper();
+            $openedPath = null;
+            $opened = $wrapper->stream_open($path, 'r+', 0, $openedPath);
+            $contents = $wrapper->stream_read(4);
+            $wrapper->stream_close();
+        } finally {
+            Pipe::reset();
+        }
+        $this->assertTrue($removed);
+        $this->assertTrue($guardRegistered);
+        $this->assertTrue($opened);
+        $this->assertSame('data', $contents);
+    }
+
+    public function testResetDuringNativeOpenDoesNotReinstallTheWrapper(): void
+    {
+        $path = $this->createTemporaryFile('pipeline-native-reset-');
+        $this->assertTrue(unlink($path));
+        $this->ensureClassesLoaded([
+            NativeStreamOpenException::class,
+            StreamRequest::class,
+            StreamResponse::class,
+        ]);
+        $pattern = Pattern::suffix($path);
+        Pipe::before(static fn (StreamRequest $request): StreamRequest => $request, pattern: $pattern);
+        $state = new class() {
+            public bool $paused = false;
+
+            public bool $alreadyNative = false;
+        };
+        $reporting = error_reporting(E_ALL);
+        set_error_handler(static function (int $level, string $message) use ($state): bool {
+            if ($level === E_NOTICE && str_contains($message, 'was never changed')) {
+                $state->alreadyNative = true;
+            }
+            if ($level === E_WARNING && !$state->paused) {
+                $state->paused = true;
+                Fiber::suspend('paused');
+            }
+
+            return true;
+        });
+        $fiber = new Fiber(static fn (): string|false => file_get_contents($path));
+        try {
+            $started = $fiber->start();
+            Pipe::reset();
+            $fiber->resume();
+            $result = $fiber->getReturn();
+            stream_wrapper_restore('file');
+            $alreadyNative = $state->alreadyNative;
+        } finally {
+            if ($fiber->isSuspended()) {
+                $fiber->resume();
+            }
+            Pipe::reset();
+            @stream_wrapper_restore('file');
+            restore_error_handler();
+            error_reporting($reporting);
+        }
+        $this->assertSame('paused', $started);
+        $this->assertFalse($result);
+        $this->assertTrue($alreadyNative);
+    }
+
     public function testNativeOpenBypassesRegisteredPipeline(): void
     {
         $path = $this->createTemporaryFile('pipeline-native-bypass-');
         $this->assertSame(4, file_put_contents($path, 'data'));
-        $this->assertTrue(class_exists(FileStreamWrapper::class));
-        $this->assertTrue(class_exists(NativeOpenGuard::class));
+        $this->ensureClassesLoaded([
+            FileStreamWrapper::class,
+            FileWrapperState::class,
+            NativeOpenGuard::class,
+        ]);
         $this->assertTrue(stream_wrapper_unregister('file'));
         $this->assertTrue(stream_wrapper_register('file', NativeOpenGuard::class));
         try {
