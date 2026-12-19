@@ -19,5 +19,6 @@
         "configDir": ".",
         "customPath": "vendor/bin/phpstan"
     },
-    "staticAnalysisTool": "phpstan"
+    "staticAnalysisTool": "phpstan",
+    "tmpDir": ".infection"
 }

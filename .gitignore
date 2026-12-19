@@ -4,3 +4,4 @@
 /.phpunit.cache/
 /infection.html
 /infection.log
+/.infection/
