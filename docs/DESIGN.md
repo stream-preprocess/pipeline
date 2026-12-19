@@ -138,7 +138,7 @@ enum Priority: int
    * A caching middleware can inspect file `mtime`/hash and return a cached `StreamResponse` without invoking the terminal `Loader` or any downstream `transform()` hooks.
 3. **Zero-Dependency AST Sharing via Attributes:**
    * Both `StreamRequest` and `StreamResponse` expose PSR-7 style `getAttribute(string $name)` / `withAttribute(string $name, mixed $value)`.
-   * Future bridge packages (e.g., `stream-preprocess/php-parser`) can store a lazily parsed AST under a shared key, allowing multiple transformers (macros, Infection, typephp, unfinal) to mutate the **same AST** and pretty-print it **once** at the very end—while keeping `stream-preprocess/pipeline` itself free of parser dependencies.
+   * Future bridge packages (e.g., `stream-preprocess/php-parser-bridge`) can store a lazily parsed AST under a shared key, allowing multiple transformers (macros, Infection, typephp, unfinal) to mutate the **same AST** and pretty-print it **once** at the very end—while keeping `stream-preprocess/pipeline` itself free of parser dependencies.
 
 ### Stream casting and selection
 
@@ -225,7 +225,7 @@ To keep the core library lightweight and prevent `nikic/php-parser` major versio
 
 1. **`stream-preprocess/pipeline`** (Zero dependencies)
    * Core 4-layer pipeline, `Pipe`, `Priority`, `PathPatternInterface`, `ExtRegistry`, `StreamRequest`, `StreamResponse` (Attribute container only).
-2. **`stream-preprocess/php-parser`** (Depends on `pipeline` + `nikic/php-parser`)
+2. **`stream-preprocess/php-parser-bridge`** (Depends on `pipeline` + `nikic/php-parser`)
    * Manages lazy AST parsing, dirty-state tracking, and single-pass PrettyPrint flushing.
    * Isolates `nikic/php-parser` dependency from tools that do not need an AST.
 3. **`stream-preprocess/unfinal`** (Depends on `pipeline` only; native BypassFinals alternative)
@@ -277,8 +277,8 @@ Pipe::transform(new UnfinalTransformer(), Priority::Final, pattern: Pattern::ext
 * **Registration Lifecycle:**
   * Consider returning an unregister/disposable token from `before()`, `middleware()`, and `transform()` in addition to `Pipe::reset()`.
 * **AST Sharing Convention (Undecided):**
-  * Finalize the exact attribute key name (e.g., `'php-parser.ast'` vs. a class constant) and dirty-flag protocol so zero-dependency packages like `stream-preprocess/unfinal` can inspect/mutate a shared AST without requiring `stream-preprocess/php-parser`.
-  * Confirm the PrettyPrint flush mechanism: registering `stream-preprocess/php-parser` in the `middleware()` layer (flushing once after `$next($request)` returns if AST is dirty) vs. a dedicated post-`Final` hook.
+  * Finalize the exact attribute key name (e.g., `'php-parser.ast'` vs. a class constant) and dirty-flag protocol so zero-dependency packages like `stream-preprocess/unfinal` can inspect/mutate a shared AST without requiring `stream-preprocess/php-parser-bridge`.
+  * Confirm the PrettyPrint flush mechanism: registering `stream-preprocess/php-parser-bridge` in the `middleware()` layer (flushing once after `$next($request)` returns if AST is dirty) vs. a dedicated post-`Final` hook.
 * **Package Naming & Scope (Undecided):**
   * Finalize `stream-preprocess/unfinal` vs. `stream-preprocess/unseal` (depending on whether `readonly` / visibility unlocking will be included).
 * **Repository Layout:**
