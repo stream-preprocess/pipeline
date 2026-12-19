@@ -29,6 +29,7 @@ use const STREAM_SOCK_STREAM;
 
 #[CoversClass(FileStreamWrapper::class)]
 #[UsesClass(Pipe::class)]
+#[UsesClass(Internal\Pipeline::class)]
 #[UsesClass(Pattern::class)]
 #[UsesClass(Pattern\ExtRegistry::class)]
 #[UsesClass(Pattern\Suffix::class)]

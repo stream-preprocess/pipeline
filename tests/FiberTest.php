@@ -28,6 +28,7 @@ use function unlink;
 
 #[CoversClass(FileStreamWrapper::class)]
 #[CoversClass(Pipe::class)]
+#[UsesClass(Internal\Pipeline::class)]
 #[UsesClass(Pattern::class)]
 #[UsesClass(Pattern\AnyOf::class)]
 #[UsesClass(Pattern\Ext::class)]

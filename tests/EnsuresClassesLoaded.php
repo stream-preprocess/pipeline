@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace StreamPreprocess\Pipeline;
 
 use function class_exists;
+use function interface_exists;
 
 trait EnsuresClassesLoaded
 {
@@ -16,7 +17,7 @@ trait EnsuresClassesLoaded
     private function ensureClassesLoaded(array $classes): void
     {
         foreach ($classes as $class) {
-            $this->assertTrue(class_exists($class), "Could not load {$class}.");
+            $this->assertTrue(class_exists($class) || interface_exists($class), "Could not load {$class}.");
         }
     }
 }

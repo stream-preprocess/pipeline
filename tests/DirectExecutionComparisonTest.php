@@ -25,6 +25,7 @@ use function strlen;
 use function unlink;
 
 #[CoversClass(Pipe::class)]
+#[CoversClass(Internal\Pipeline::class)]
 #[UsesClass(FileStreamWrapper::class)]
 #[UsesClass(Pattern::class)]
 #[UsesClass(Pattern\AllOf::class)]

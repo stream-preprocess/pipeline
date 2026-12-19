@@ -18,6 +18,7 @@ use StreamPreprocess\Pipeline\Pattern\ExtRegistry;
 #[CoversClass(Pattern\AnyOf::class)]
 #[CoversClass(Pattern\Not::class)]
 #[CoversClass(Pipe::class)]
+#[CoversClass(Internal\Pipeline::class)]
 final class PatternTest extends TestCase
 {
     protected function tearDown(): void

@@ -44,6 +44,7 @@ use const PATH_SEPARATOR;
 
 #[CoversClass(FileStreamWrapper::class)]
 #[CoversClass(Pipe::class)]
+#[UsesClass(Internal\Pipeline::class)]
 #[UsesClass(Pattern::class)]
 #[UsesClass(Pattern\ExtRegistry::class)]
 #[UsesClass(Pattern\Suffix::class)]

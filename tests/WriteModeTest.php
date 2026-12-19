@@ -28,6 +28,7 @@ use const LOCK_UN;
 #[UsesClass(Pattern\ExtRegistry::class)]
 #[UsesClass(Pattern\Suffix::class)]
 #[UsesClass(Pipe::class)]
+#[UsesClass(Internal\Pipeline::class)]
 #[UsesClass(StreamRequest::class)]
 #[UsesClass(StreamResponse::class)]
 #[RunTestsInSeparateProcesses]

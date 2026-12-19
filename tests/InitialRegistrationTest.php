@@ -19,6 +19,7 @@ use function stream_get_meta_data;
 
 #[CoversClass(Pipe::class)]
 #[UsesClass(FileStreamWrapper::class)]
+#[UsesClass(Internal\Pipeline::class)]
 #[UsesClass(ExtRegistry::class)]
 #[UsesClass(StreamRequest::class)]
 #[UsesClass(StreamResponse::class)]

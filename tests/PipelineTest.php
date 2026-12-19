@@ -38,6 +38,7 @@ use function unlink;
 use const E_ALL;
 
 #[CoversClass(Pipe::class)]
+#[CoversClass(Internal\Pipeline::class)]
 #[CoversClass(FileStreamWrapper::class)]
 #[CoversClass(StreamRequest::class)]
 #[CoversClass(StreamResponse::class)]
@@ -173,6 +174,8 @@ final class PipelineTest extends TestCase
             NativeOpenGuard::class,
             FileStreamWrapper::class,
             FileWrapperState::class,
+            HandlerInterface::class,
+            Internal\Pipeline::class,
             StreamRequest::class,
             StreamResponse::class,
             ExtRegistry::class,

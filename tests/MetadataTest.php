@@ -37,6 +37,7 @@ use const STREAM_URL_STAT_QUIET;
 #[UsesClass(Pattern\ExtRegistry::class)]
 #[UsesClass(Pattern\Suffix::class)]
 #[UsesClass(Pipe::class)]
+#[UsesClass(Internal\Pipeline::class)]
 #[UsesClass(StreamRequest::class)]
 #[UsesClass(StreamResponse::class)]
 #[RunTestsInSeparateProcesses]

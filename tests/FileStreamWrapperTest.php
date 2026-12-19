@@ -56,6 +56,7 @@ use const STREAM_USE_PATH;
 
 #[CoversClass(FileStreamWrapper::class)]
 #[UsesClass(Pipe::class)]
+#[UsesClass(Internal\Pipeline::class)]
 #[UsesClass(Pattern::class)]
 #[UsesClass(Pattern\ExtRegistry::class)]
 #[UsesClass(Pattern\Suffix::class)]
