@@ -11,7 +11,6 @@ use PHPUnit\Framework\TestCase;
 use ReflectionClass;
 use RuntimeException;
 use StreamPreprocess\Pipeline\Internal\FileWrapperState;
-use StreamPreprocess\Pipeline\Internal\Pipeline;
 use function array_diff;
 use function class_exists;
 use function copy;
@@ -40,6 +39,7 @@ use function uniqid;
 use function unlink;
 
 #[CoversClass(Pipeline::class)]
+#[UsesClass(Internal\Pipeline::class)]
 #[UsesClass(Pattern::class)]
 #[UsesClass(Pattern\Ext::class)]
 #[UsesClass(Pattern\ExtRegistry::class)]
@@ -69,18 +69,16 @@ final class ExecutionModesPrototypeTest extends TestCase
         $this->assertNotFalse(file_put_contents($sourceDir . '/view.blade.php', '<div>{{ $name }}</div>'));
         $this->assertNotFalse(file_put_contents($sourceDir . '/config.json', '{"ok":true}'));
 
-        $pipeline = new Pipeline();
-        $pipeline->transform(function (StreamResponse $response): StreamResponse {
-            $source = stream_get_contents($response->getStream());
-            $this->assertNotFalse($source);
-            $transformed = str_replace('final class ', 'class ', $source);
+        $pipeline = (new Pipeline())
+            ->exclude('php', '.blade.php')
+            ->transform(function (StreamResponse $response): StreamResponse {
+                $source = stream_get_contents($response->getStream());
+                $this->assertNotFalse($source);
+                $transformed = str_replace('final class ', 'class ', $source);
 
-            return $response->withResource($this->memoryStream($transformed));
-        }, pattern: Pattern::ext('php'));
+                return $response->withResource($this->memoryStream($transformed));
+            }, pattern: Pattern::ext('php'));
 
-        $exclusions = [
-            'php' => ['.blade.php'],
-        ];
         $openedHandles = [];
         $loader = new class($openedHandles) implements HandlerInterface {
             /**
@@ -111,14 +109,14 @@ final class ExecutionModesPrototypeTest extends TestCase
             $sourcePath = $sourceDir . '/' . $relativePath;
             $targetPath = $outputDir . '/' . $relativePath;
 
-            $resolved = $pipeline->resolve($sourcePath, $loader, $exclusions);
+            $resolved = $pipeline->resolve($sourcePath, $loader);
             if ($resolved === null) {
                 $this->assertTrue(copy($sourcePath, $targetPath));
                 $copiedFiles[] = $relativePath;
                 continue;
             }
 
-            $response = $resolved(new StreamRequest($sourcePath, 'rb'));
+            $response = $resolved->handle(new StreamRequest($sourcePath, 'rb'));
             $finalStream = $response->getStream();
             try {
                 $contents = stream_get_contents($finalStream);
@@ -176,11 +174,11 @@ final class ExecutionModesPrototypeTest extends TestCase
             }
         };
 
-        $resolved = $pipeline->resolve($sourcePath, $loader, []);
+        $resolved = $pipeline->resolve($sourcePath, $loader);
         $this->assertNotNull($resolved);
 
         try {
-            $response = $resolved(new StreamRequest($sourcePath, 'rb'));
+            $response = $resolved->handle(new StreamRequest($sourcePath, 'rb'));
             $contents = stream_get_contents($response->getStream());
             $this->assertNotFalse($contents);
             $this->writeAtomically($targetPath, $contents);
@@ -244,13 +242,13 @@ final class ExecutionModesPrototypeTest extends TestCase
                 return;
             }
             $file = $classMap[$class];
-            $resolved = $pipeline->resolve($file, $loader, []);
+            $resolved = $pipeline->resolve($file, $loader);
             if ($resolved === null) {
                 require $file;
 
                 return;
             }
-            $stream = $resolved(new StreamRequest($file, 'rb'))->getStream();
+            $stream = $resolved->handle(new StreamRequest($file, 'rb'))->getStream();
             try {
                 $contents = stream_get_contents($stream);
                 $this->assertNotFalse($contents);

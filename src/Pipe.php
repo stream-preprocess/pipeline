@@ -77,7 +77,12 @@ final class Pipe
      */
     public static function resolve(string $path): ?Closure
     {
-        return self::$pipeline?->resolve($path, self::nativeLoader());
+        $resolved = self::$pipeline?->resolve($path, self::nativeLoader());
+        if ($resolved === null) {
+            return null;
+        }
+
+        return static fn (StreamRequest $request): StreamResponse => $resolved->handle($request);
     }
 
     /**

@@ -94,16 +94,15 @@ final class Pipeline
 
     /**
      * @param array<string, list<string>>|null $exclusions
-     * @return (Closure(StreamRequest): StreamResponse)|null
      */
-    public function resolve(string $path, HandlerInterface $loader, ?array $exclusions = null): ?Closure
+    public function resolve(string $path, HandlerInterface $loader, ?array $exclusions = null): ?HandlerInterface
     {
         $handlers = $this->matchingHandlers($path, $exclusions ?? ExtRegistry::snapshot());
         if ($handlers === []) {
             return null;
         }
 
-        return static fn (StreamRequest $request): StreamResponse => self::processHandlers($request, $handlers, $loader);
+        return self::compileHandlers($handlers, $loader);
     }
 
     /**
@@ -116,7 +115,7 @@ final class Pipeline
             return $loader->handle($request);
         }
 
-        return $resolved($request);
+        return $resolved->handle($request);
     }
 
     /**
@@ -182,17 +181,14 @@ final class Pipeline
     /**
      * @phpstan-param list<handler> $handlers
      */
-    private static function processHandlers(StreamRequest $request, array $handlers, HandlerInterface $loader): StreamResponse
+    private static function compileHandlers(array $handlers, HandlerInterface $loader): HandlerInterface
     {
-        foreach ($handlers as $item) {
-            if ($item['kind'] === 'before') {
-                $callback = $item['callback'];
-                $request = $callback($request);
-            }
-        }
+        $before = [];
         $transformers = [];
         foreach ($handlers as $item) {
-            if ($item['kind'] === 'transform') {
+            if ($item['kind'] === 'before') {
+                $before[] = $item['callback'];
+            } elseif ($item['kind'] === 'transform') {
                 $transformers[] = $item['callback'];
             }
         }
@@ -202,8 +198,29 @@ final class Pipeline
                 $terminal = self::wrapMiddleware($item['callback'], $terminal);
             }
         }
+        if ($before === []) {
+            return $terminal;
+        }
 
-        return $terminal->handle($request);
+        return new class($before, $terminal) implements HandlerInterface {
+            /**
+             * @param list<Closure(StreamRequest): StreamRequest> $before
+             */
+            public function __construct(
+                private array $before,
+                private HandlerInterface $next,
+            ) {
+            }
+
+            public function handle(StreamRequest $request): StreamResponse
+            {
+                foreach ($this->before as $callback) {
+                    $request = $callback($request);
+                }
+
+                return $this->next->handle($request);
+            }
+        };
     }
 
     /**
