@@ -1,20 +1,41 @@
 # Stream Preprocess Pipeline
 
-A composable file access layer for PHP. It combines independently registered preprocessors in a single `file://` stream wrapper, so multiple tools can participate in the same file read.
+A composable `file://` read-preprocessing pipeline for PHP. It registers a single `file://` stream wrapper so multiple tools—such as macro compilers, mutation testers, instrumentation libraries, and `final`-stripping utilities—can transform the same file read without overwriting each other or modifying files on disk.
 
-PHP allows only one wrapper to be registered for a protocol at a time. Instead of each preprocessor replacing the `file://` wrapper, this package provides a shared pipeline: handlers select files by path, run in priority order, and pass their results to the next stage. A read can therefore combine transformations such as source rewriting and instrumentation without changing the file on disk.
+PHP allows only one stream wrapper per protocol (`file://`) at a time. Instead of each tool registering its own wrapper, participating tools register handlers with `Pipe`, select target files with patterns, and execute in deterministic priority order.
 
-The pipeline supports request preprocessing, middleware, and response transformation. Middleware can wrap or short-circuit a read; otherwise, the underlying file is opened lazily and matching transformers can modify the resulting stream. The wrapper delegates write and update operations to the native filesystem.
+> [!NOTE]
+> Tools must integrate with `stream-preprocess/pipeline` to share the pipeline; registering a handler replaces any previously active `file://` wrapper rather than merging independent third-party wrappers.
 
-## Motivation
+## Pipeline Overview
 
-Tools such as Go! AOP, Infection, and BypassFinals have independently implemented ways to intercept file reads and transform source code. When such tools each manage their own `file://` wrapper, combining them can be difficult.
+Only read-only opens (`r` modes without `+`, such as `r` and `rb`, including `include`, `require`, and `file_get_contents()`) enter the pipeline. Write, update, directory, and metadata operations pass straight through to the native filesystem.
 
-This project aims to provide a framework with a consistent API for these kinds of file preprocessing, so tools can contribute their behavior to a shared, composable pipeline. Existing tools need to integrate with the pipeline to use that shared API; registering the pipeline does not automatically combine independently registered wrappers.
+```text
+file read (r / rb / include / require)
+  │
+  ├─► No matching pattern ──────────────────────► native fopen()
+  │
+  ▼
+1. before()     Inspect or attach metadata to StreamRequest
+  │
+  ▼
+2. middleware() Wrap execution around the open (cache, short-circuit, fallback)
+  │
+  ▼
+3. Loader       Create a lazy response for the underlying file
+  │
+  ▼
+4. transform()  Modify StreamResponse in Priority order:
+                Macro (-100) → Normal (0) → Instrument (100) → Final (200)
+```
+
+If no registered handler's pattern matches the path, the pipeline bypasses all handlers and opens the file natively.
+The loader opens the file when its response stream is first accessed, if it is still needed after handlers have run.
 
 ## Installation
 
-Requires PHP 8.3 or later.
+Requires PHP 8.3 or later and has no runtime dependencies.
 
 ```sh
 composer require stream-preprocess/pipeline
@@ -22,7 +43,9 @@ composer require stream-preprocess/pipeline
 
 ## Usage
 
-Create a file named `greeting.txt` containing `Hello, world!`. Register a transformer during application startup, before the files it should process are read:
+### Quick start
+
+Register a transformer during startup before the target file is read. Create `greeting.txt` containing `Hello, world!`:
 
 ```php
 <?php
@@ -57,86 +80,72 @@ Pipe::transform(
 echo file_get_contents(__DIR__ . '/greeting.txt'); // Hello, pipeline!
 ```
 
-The transformer changes the contents returned to the reader; it does not modify the file. Registering a handler installs the pipeline's `file://` wrapper for the current PHP process. Use a pattern to limit which files a handler processes. See [the design document](docs/DESIGN.md) for patterns, priorities, middleware, and other API details.
+### Composing handlers, patterns, and exclusions
 
-## File modes and reset
-
-Only read-only modes beginning with `r` pass through the pipeline. Write, append, create, and update modes—including modes containing `+`, such as `r+`—bypass the handlers and use the native file stream. For example, `file_put_contents()` updates the file normally while the pipeline is registered.
-
-`Pipe::reset()` removes all registered handlers, clears extension exclusions, and restores PHP's native `file://` wrapper. It affects the whole process, so call it when the pipeline is no longer needed, such as during test or worker cleanup. It does not restore a custom wrapper that was registered before the pipeline.
-
-## File open warnings
-
-While the pipeline wrapper is registered, a failed native file open can produce both the underlying `fopen()` warning and a wrapper failure warning. See [the design document](docs/DESIGN.md) for details.
-
-## Fibers
-
-The wrapper and registered handlers are shared by all fibers in the process. A handler can suspend while another fiber reads through the pipeline. In-progress reads continue with the registrations and extension exclusions captured at the start of pattern evaluation.
-
-The pipeline temporarily restores PHP's native `file://` wrapper while performing native file operations. If user code invoked during one of those operations—for example, an error handler—suspends its fiber, another fiber can read directly through the native wrapper and bypass the pipeline. Avoid suspending from such callbacks while the pipeline is active.
-
-## OPcache
-
-Register preprocessors before the files they should transform are loaded. When OPcache already contains a compiled script, PHP may execute the cached script without invoking the `file://` wrapper, so registered preprocessors will not run for that script. This can also happen when the cache was populated by an earlier request. The pipeline does not change OPcache settings or invalidate cached scripts automatically.
-
-### Invalidate a known script
-
-When OPcache is enabled and the path is known, invalidate that script before it is included or required:
+Independent tools and frameworks coordinate through `Priority`, `Pattern`, and `ExtRegistry`:
 
 ```php
-$path = __DIR__ . '/example.php';
+<?php
 
-if (!opcache_invalidate($path, true)) {
-    throw new RuntimeException('Could not invalidate the cached script.');
-}
+use StreamPreprocess\Pipeline\HandlerInterface;
+use StreamPreprocess\Pipeline\Pattern;
+use StreamPreprocess\Pipeline\Pattern\ExtRegistry;
+use StreamPreprocess\Pipeline\Pipe;
+use StreamPreprocess\Pipeline\Priority;
+use StreamPreprocess\Pipeline\StreamRequest;
+use StreamPreprocess\Pipeline\StreamResponse;
 
-// Register the preprocessor before loading the script.
+// Frameworks or apps exclude template extensions once for all Pattern::ext('php') handlers
+ExtRegistry::get('php')->exclude('.blade.php');
+
+// 1. Attach request metadata before I/O
+Pipe::before(
+    static fn (StreamRequest $request): StreamRequest => $request->withAttribute('is_app', str_starts_with($request->path, __DIR__ . '/src')),
+    pattern: Pattern::ext('php'),
+);
+
+// 2. Wrap the open in middleware (e.g., caching or short-circuiting)
+Pipe::middleware(
+    static function (StreamRequest $request, HandlerInterface $next): StreamResponse {
+        return $next->handle($request);
+    },
+    pattern: Pattern::ext('php'),
+);
+
+// 3. Transform streams in semantic priority order
+Pipe::transform(
+    static function (StreamResponse $response): StreamResponse {
+        // e.g., expand macros before normal transformations
+        return $response;
+    },
+    priority: Priority::Macro,
+    pattern: Pattern::ext('php'),
+);
+
+Pipe::transform(
+    static function (StreamResponse $response): StreamResponse {
+        // e.g., strip final modifiers after earlier phases finish
+        return $response;
+    },
+    priority: Priority::Final,
+    pattern: Pattern::ext('php'),
+);
 ```
 
-The `true` argument forces invalidation even when the file has not changed. This affects the specified script in the shared cache rather than resetting the entire cache. Another request can cache the script again, so a one-time invalidation does not guarantee that later reads pass through the pipeline. OPcache API access can also be restricted, and a successful return can mean that there was no cached entry. See [the PHP manual](https://www.php.net/manual/en/function.opcache-invalidate.php).
+See the [API & Behavior Reference](docs/api.md) for all classes, interfaces, pattern combinators, and lazy stream methods.
 
-### Disable OPcache for the current execution
+## Key Behaviors & Caveats
 
-To avoid cached scripts bypassing preprocessing during the current request or CLI execution, disable OPcache before the affected scripts are loaded:
+- **Read-only interception**: Writable and read/write modes (`w`, `a`, `c`, `x`, and any `+` mode such as `r+`) bypass all handlers and operate directly on the native filesystem.
+- **Process-global wrapper & `Pipe::reset()`**: Registering the first handler replaces PHP's `file://` wrapper process-wide. Call `Pipe::reset()` during test teardown or worker cleanup to clear handlers and `ExtRegistry` exclusions and restore PHP's native `file://` wrapper (any custom wrapper active before the pipeline is not restored).
+- **OPcache & preloading**: Register handlers before affected PHP files are loaded. PHP may execute scripts already compiled in OPcache without invoking the `file://` wrapper; preloaded definitions are already available. See [OPcache and Preloading](docs/api.md#opcache-and-preloading).
+- **Fibers & warnings**: Reads use per-fiber re-entrancy tracking and snapshots, but a Fiber suspended during native I/O can allow another Fiber to bypass the pipeline. Failed native opens can also emit two warnings. See [Runtime Caveats and Edge Cases](docs/api.md#runtime-caveats-and-edge-cases).
 
-```php
-if (function_exists('opcache_get_status') && ini_get('opcache.enable') !== '0') {
-    if (ini_set('opcache.enable', '0') === false) {
-        throw new RuntimeException('Could not disable OPcache.');
-    }
-}
+## Documentation
 
-// Register the preprocessors before loading the affected scripts.
-```
+- [API & Behavior Reference](docs/api.md) — public API reference, execution ordering, pattern rules, stream semantics, OPcache, Fibers, and error handling.
+- [Architecture & Design](docs/DESIGN.md) — design rationale and broader ecosystem notes.
 
-This does not clear the shared cache, but it disables OPcache for the entire current execution, including unrelated scripts. PHP does not allow it to be re-enabled with `ini_set()` during that execution; `Pipe::reset()` does not re-enable it. In a long-running CLI process, the setting therefore remains disabled for the rest of that process. See [the PHP manual](https://www.php.net/manual/en/opcache.configuration.php#ini.opcache.enable).
+## License
 
-Neither approach transforms code that has already been loaded or definitions made available through PHP preloading. Choose the strategy appropriate for the application and its deployment environment.
-
-## Copyright
-
-This package is licensed under MIT License.
-
-```
-MIT License
-
-Copyright (c) 2026 PHP Stream Preprocess Contributors
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
+Licensed under the [MIT License](LICENSE).

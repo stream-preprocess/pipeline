@@ -184,9 +184,13 @@ With **Option B (Resolution-time Registry Lookup)**:
 
 Each pipeline selection captures the current handler registrations and a snapshot of extension exclusion lists before evaluating any pattern. `Pipe::matches()` also takes a snapshot at the start of each call. The same snapshot is used throughout nested combinators and all handlers selected for a read. If a pattern suspends a Fiber, subsequent exclusion additions or resets affect later evaluations, not the one in progress. Custom patterns may still observe changes to their own mutable state.
 
+The following example assumes an application-provided `UnfinalTransformer` implementing `TransformerInterface`.
+
 ```php
 use StreamPreprocess\Pipeline\Pattern;
 use StreamPreprocess\Pipeline\Pattern\ExtRegistry;
+use StreamPreprocess\Pipeline\Pipe;
+use StreamPreprocess\Pipeline\Priority;
 
 // Declared once by framework adapter or app bootstrap
 ExtRegistry::get('php')
@@ -232,6 +236,8 @@ To keep the core library lightweight and prevent `nikic/php-parser` major versio
      * Otherwise (standalone usage), fall back to `token_get_all()` directly on the source body—keeping `unfinal` zero-dependency and fast.
 
 ## 8. Usage Example
+
+The middleware and transformer classes below are illustrative implementations supplied by participating tools, not classes provided by this package.
 
 ```php
 use StreamPreprocess\Pipeline\Pattern;
