@@ -6,6 +6,7 @@ namespace StreamPreprocess\Pipeline;
 
 use ErrorException;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\Attributes\UsesClass;
 use PHPUnit\Framework\TestCase;
@@ -55,6 +56,56 @@ final class PipelineTest extends TestCase
     protected function tearDown(): void
     {
         Pipe::reset();
+    }
+
+    #[DataProvider('patternMatchCases')]
+    public function testRegisteredPatternsAreEvaluatedOncePerRead(bool $matches): void
+    {
+        $path = $this->createTemporaryFile('pipeline-match-once-');
+        $this->assertSame(4, file_put_contents($path, 'data'));
+        $pattern = new class($path, $matches) implements PathPatternInterface {
+            public int $calls = 0;
+
+            public function __construct(
+                private string $path,
+                private bool $result,
+            ) {
+            }
+
+            public function matches(string $path): bool
+            {
+                if ($path === $this->path) {
+                    ++$this->calls;
+                }
+
+                return $path === $this->path && $this->result;
+            }
+        };
+        $secondPattern = clone $pattern;
+        $calls = new class() {
+            public int $count = 0;
+        };
+        $handler = static function (StreamRequest $request) use ($calls): StreamRequest {
+            ++$calls->count;
+
+            return $request;
+        };
+        Pipe::before($handler, pattern: $pattern);
+        Pipe::before($handler, pattern: $secondPattern);
+
+        $this->assertSame('data', file_get_contents($path));
+        $this->assertSame(1, $pattern->calls);
+        $this->assertSame(1, $secondPattern->calls);
+        $this->assertSame($matches ? 2 : 0, $calls->count);
+    }
+
+    /**
+     * @return iterable<string, list{bool}>
+     */
+    public static function patternMatchCases(): iterable
+    {
+        yield 'matched' => [true];
+        yield 'unmatched' => [false];
     }
 
     public function testEmptyAllOfMatchesAnyPath(): void
@@ -302,7 +353,8 @@ final class PipelineTest extends TestCase
 
     public function testBeforeClosurePassesAttributesToMiddlewareObject(): void
     {
-        $pattern = Pattern::suffix('/pipeline-attribute-test');
+        $path = $this->createTemporaryFile('pipeline-attribute-test-');
+        $pattern = Pattern::suffix($path);
         Pipe::before(static fn (StreamRequest $request): StreamRequest => $request->withAttribute('marker', 'present'), pattern: $pattern);
         $stream = fopen('php://temp', 'w+');
         $this->assertNotFalse($stream);
@@ -322,9 +374,52 @@ final class PipelineTest extends TestCase
             }
         };
         Pipe::middleware($middleware, pattern: $pattern);
-        Pipe::process(new StreamRequest('/pipeline-attribute-test'));
+        $this->assertSame('', file_get_contents($path));
         $this->assertNotNull($middleware->request);
         $this->assertSame('present', $middleware->request->getAttribute('marker'));
+    }
+
+    public function testLazyResponseEvaluatedAfterResetLeavesNativeWrapperActive(): void
+    {
+        $path = $this->createTemporaryFile('pipeline-lazy-after-reset-');
+        $this->assertSame(8, file_put_contents($path, 'original'));
+        $replacement = fopen('php://temp', 'w+');
+        $this->assertNotFalse($replacement);
+        $this->assertSame(11, fwrite($replacement, 'replacement'));
+        $this->assertTrue(rewind($replacement));
+        $captured = new class() {
+            public ?StreamResponse $response = null;
+        };
+        Pipe::middleware(static function (StreamRequest $request, HandlerInterface $next) use ($captured, $replacement): StreamResponse {
+            $captured->response = $next->handle($request);
+
+            return StreamResponse::fromResource($replacement);
+        }, pattern: Pattern::suffix($path));
+        $this->assertSame('replacement', file_get_contents($path));
+        $this->assertNotNull($captured->response);
+
+        Pipe::reset();
+        $original = $captured->response->getStream();
+        try {
+            $this->assertSame('original', stream_get_contents($original));
+        } finally {
+            fclose($original);
+        }
+        $native = fopen($path, 'r');
+        $this->assertNotFalse($native);
+        $this->assertSame('plainfile', stream_get_meta_data($native)['wrapper_type']);
+        fclose($native);
+
+        $calls = new class() {
+            public int $count = 0;
+        };
+        Pipe::before(static function (StreamRequest $request) use ($calls): StreamRequest {
+            ++$calls->count;
+
+            return $request;
+        }, pattern: Pattern::suffix($path));
+        $this->assertSame('original', file_get_contents($path));
+        $this->assertSame(1, $calls->count);
     }
 
     public function testErrorFromMiddlewarePropagatesAndOpeningStateIsRestored(): void

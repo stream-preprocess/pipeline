@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace StreamPreprocess\Pipeline;
 
+use ErrorException;
 use Fiber;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\Attributes\UsesClass;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 use StreamPreprocess\Pipeline\Internal\FileWrapperState;
 use StreamPreprocess\Pipeline\Internal\NativeStreamOpenException;
 use StreamPreprocess\Pipeline\Pattern\ExtRegistry;
@@ -29,6 +31,7 @@ use function set_include_path;
 use function str_contains;
 use function str_replace;
 use function stream_get_contents;
+use function stream_get_meta_data;
 use function stream_wrapper_register;
 use function stream_wrapper_restore;
 use function stream_wrapper_unregister;
@@ -175,6 +178,7 @@ final class IncludeTest extends TestCase
             FileWrapperState::class,
             NativeOpenGuard::class,
         ]);
+        Pipe::before(static fn (StreamRequest $request): StreamRequest => $request);
         $this->assertTrue(stream_wrapper_unregister('file'));
         $this->assertTrue(stream_wrapper_register('file', NativeOpenGuard::class));
         try {
@@ -186,8 +190,59 @@ final class IncludeTest extends TestCase
                 fclose($stream);
             }
         } finally {
+            Pipe::reset();
+        }
+    }
+
+    public function testNativeOpenWithoutPipelineLeavesNativeWrapperActive(): void
+    {
+        $path = $this->createTemporaryFile('pipeline-native-inactive-');
+        $this->assertSame(4, file_put_contents($path, 'data'));
+        $this->ensureClassesLoaded([FileStreamWrapper::class, FileWrapperState::class, ExtRegistry::class]);
+        set_error_handler(static function (int $level, string $message, string $file, int $line): never {
+            throw new ErrorException($message, 0, $level, $file, $line);
+        });
+        try {
+            $stream = FileStreamWrapper::nativeOpen($path, 'r');
+            $this->assertNotFalse($stream);
+            $this->assertSame('data', stream_get_contents($stream));
+            fclose($stream);
+            Pipe::reset();
+            $native = fopen($path, 'r');
+            $this->assertNotFalse($native);
+            $this->assertSame('plainfile', stream_get_meta_data($native)['wrapper_type']);
+            fclose($native);
+        } finally {
+            restore_error_handler();
+        }
+    }
+
+    public function testNativeOpenWithoutPipelineDoesNotReplaceAnotherWrapper(): void
+    {
+        $path = $this->createTemporaryFile('pipeline-foreign-wrapper-');
+        $this->ensureClassesLoaded([FileStreamWrapper::class, FileWrapperState::class, NativeOpenGuard::class]);
+        $this->assertTrue(stream_wrapper_unregister('file'));
+        $this->assertTrue(stream_wrapper_register('file', NativeOpenGuard::class));
+        try {
+            $first = null;
+            try {
+                FileStreamWrapper::nativeOpen($path, 'r');
+            } catch (RuntimeException $exception) {
+                $first = $exception;
+            }
+            $second = null;
+            try {
+                fopen($path, 'r');
+            } catch (RuntimeException $exception) {
+                $second = $exception;
+            }
+        } finally {
             stream_wrapper_restore('file');
         }
+        $this->assertInstanceOf(RuntimeException::class, $first);
+        $this->assertSame('Native open must bypass the registered wrapper.', $first->getMessage());
+        $this->assertInstanceOf(RuntimeException::class, $second);
+        $this->assertSame('Native open must bypass the registered wrapper.', $second->getMessage());
     }
 
     public function testIncludeExecutesTransformedCodeOnEveryCallWithOriginalFileIdentity(): void

@@ -12,6 +12,7 @@ use PHPUnit\Framework\TestCase;
 use function basename;
 use function clearstatcache;
 use function dirname;
+use function error_reporting;
 use function fclose;
 use function fflush;
 use function file_put_contents;
@@ -26,7 +27,9 @@ use function is_link;
 use function is_resource;
 use function lstat;
 use function realpath;
+use function restore_error_handler;
 use function rewind;
+use function set_error_handler;
 use function set_include_path;
 use function stat;
 use function stream_context_create;
@@ -42,6 +45,8 @@ use function stream_wrapper_unregister;
 use function symlink;
 use function sys_get_temp_dir;
 use function unlink;
+use const E_ALL;
+use const E_WARNING;
 use const PATH_SEPARATOR;
 use const STREAM_IPPROTO_IP;
 use const STREAM_PF_UNIX;
@@ -128,6 +133,97 @@ final class FileStreamWrapperTest extends TestCase
     {
         yield 'default context' => [false];
         yield 'explicit context' => [true];
+    }
+
+    #[DataProvider('contextCases')]
+    public function testUnmatchedReadPreservesIncludePathAndContext(bool $withContext): void
+    {
+        $path = $this->createTemporaryFile('pipeline-unmatched-');
+        $this->assertSame(4, file_put_contents($path, 'data'));
+        $previous = get_include_path();
+        set_include_path(dirname($path) . PATH_SEPARATOR . $previous);
+        $context = $withContext ? stream_context_create([
+            'file' => [
+                'marker' => 'explicit',
+            ],
+        ]) : null;
+        try {
+            $name = basename($path);
+            $native = $context === null ? fopen($name, 'rb', true) : fopen($name, 'rb', true, $context);
+            $this->assertNotFalse($native);
+            $expectedOptions = stream_context_get_options($native);
+            fclose($native);
+
+            Pipe::before(static fn (StreamRequest $request): StreamRequest => $request, pattern: Pattern::suffix('.unmatched'));
+            $this->assertFalse($context === null ? @fopen($name, 'rb', false) : @fopen($name, 'rb', false, $context));
+            $stream = $context === null ? fopen($name, 'rb', true) : fopen($name, 'rb', true, $context);
+            $this->assertNotFalse($stream);
+            try {
+                $this->assertSame('data', stream_get_contents($stream));
+                $this->assertSame($expectedOptions, stream_context_get_options($stream));
+            } finally {
+                fclose($stream);
+            }
+        } finally {
+            Pipe::reset();
+            set_include_path($previous);
+        }
+    }
+
+    public function testUnmatchedOpenPreservesNativeFailureWarning(): void
+    {
+        $path = $this->createTemporaryFile('pipeline-missing-');
+        $this->assertTrue(unlink($path));
+        $warnings = new class() {
+            /** @var list<array{int, string, bool}> */
+            private array $items = [];
+
+            public function record(int $level, string $message): void
+            {
+                $this->items[] = [$level, $message, (error_reporting() & $level) !== 0];
+            }
+
+            /**
+             * @return list<array{int, string, bool}>
+             */
+            public function drain(): array
+            {
+                $items = $this->items;
+                $this->items = [];
+
+                return $items;
+            }
+        };
+        $previousReporting = error_reporting(E_ALL);
+        set_error_handler(static function (int $level, string $message) use ($warnings): bool {
+            $warnings->record($level, $message);
+
+            return true;
+        });
+        try {
+            $this->assertFalse(fopen($path, 'rb'));
+            $nativeWarnings = $warnings->drain();
+            $this->assertCount(1, $nativeWarnings);
+            $this->assertFalse(@fopen($path, 'rb'));
+            $nativeSuppressedWarnings = $warnings->drain();
+            $this->assertCount(1, $nativeSuppressedWarnings);
+            Pipe::before(static fn (StreamRequest $request): StreamRequest => $request, pattern: Pattern::suffix('.unmatched'));
+            $this->assertFalse(fopen($path, 'rb'));
+            $pipelineWarnings = $warnings->drain();
+            // PHP emits an additional wrapper failure warning after stream_open returns false.
+            $this->assertCount(2, $pipelineWarnings);
+            $this->assertSame([E_WARNING, $nativeWarnings[0][1], true], $pipelineWarnings[0]);
+            $this->assertStringContainsString('stream_open', $pipelineWarnings[1][1]);
+            $this->assertFalse(@fopen($path, 'rb'));
+            $suppressedWarnings = $warnings->drain();
+            $this->assertCount(2, $suppressedWarnings);
+            $this->assertSame($nativeSuppressedWarnings[0], $suppressedWarnings[0]);
+            $this->assertFalse($suppressedWarnings[1][2]);
+        } finally {
+            Pipe::reset();
+            restore_error_handler();
+            error_reporting($previousReporting);
+        }
     }
 
     public function testSeekTruncateAndStatOnNativeStream(): void

@@ -8,9 +8,12 @@ use Closure;
 use Fiber;
 use LogicException;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\Attributes\UsesClass;
 use PHPUnit\Framework\TestCase;
+use StreamPreprocess\Pipeline\Internal\NativeStreamOpenException;
+use StreamPreprocess\Pipeline\Pattern\ExtRegistry;
 use function fclose;
 use function file_get_contents;
 use function file_put_contents;
@@ -27,6 +30,7 @@ use function unlink;
 #[CoversClass(Pipe::class)]
 #[UsesClass(Pattern::class)]
 #[UsesClass(Pattern\AnyOf::class)]
+#[UsesClass(Pattern\Ext::class)]
 #[UsesClass(Pattern\ExtRegistry::class)]
 #[UsesClass(Pattern\Suffix::class)]
 #[UsesClass(StreamRequest::class)]
@@ -35,6 +39,7 @@ use function unlink;
 final class FiberTest extends TestCase
 {
     use CreatesTemporaryFiles;
+    use EnsuresClassesLoaded;
 
     protected function tearDown(): void
     {
@@ -319,6 +324,238 @@ final class FiberTest extends TestCase
         } finally {
             if ($fiber->isSuspended()) {
                 $fiber->resume();
+            }
+            Pipe::reset();
+        }
+    }
+
+    #[DataProvider('patternResetCases')]
+    public function testResetDuringPatternEvaluationPreservesHandlerSnapshot(bool $matches, bool $reregister): void
+    {
+        $this->ensureClassesLoaded([NativeStreamOpenException::class, StreamRequest::class, StreamResponse::class]);
+        $path = $this->createTemporaryFile('pipeline-fiber-pattern-reset-');
+        $this->assertSame(4, file_put_contents($path, 'data'));
+        $firstPattern = new class($path, $matches) implements PathPatternInterface {
+            public int $calls = 0;
+
+            public function __construct(
+                private string $path,
+                private bool $matches,
+            ) {
+            }
+
+            public function matches(string $path): bool
+            {
+                if ($path !== $this->path) {
+                    return false;
+                }
+                ++$this->calls;
+                Fiber::suspend('matching');
+
+                return $this->matches;
+            }
+        };
+        $secondPattern = new class($path, $matches) implements PathPatternInterface {
+            public int $calls = 0;
+
+            public function __construct(
+                private string $path,
+                private bool $matches,
+            ) {
+            }
+
+            public function matches(string $path): bool
+            {
+                if ($path !== $this->path) {
+                    return false;
+                }
+                ++$this->calls;
+
+                return $this->matches;
+            }
+        };
+        $calls = new class() {
+            public int $old = 0;
+
+            public int $new = 0;
+        };
+        $oldHandler = static function (StreamRequest $request) use ($calls): StreamRequest {
+            ++$calls->old;
+
+            return $request;
+        };
+        Pipe::before($oldHandler, pattern: $firstPattern);
+        Pipe::before($oldHandler, pattern: $secondPattern);
+
+        $reading = new Fiber(static fn (): string|false => file_get_contents($path));
+        $resetting = new Fiber(static function () use ($path, $reregister, $calls): string|false {
+            Pipe::reset();
+            $nativeResult = file_get_contents($path);
+            if ($reregister) {
+                Pipe::before(static function (StreamRequest $request) use ($calls): StreamRequest {
+                    ++$calls->new;
+
+                    return $request;
+                }, pattern: Pattern::suffix($path));
+            }
+
+            return $nativeResult;
+        });
+        try {
+            $this->assertSame('matching', $reading->start());
+            $this->assertSame(1, $firstPattern->calls);
+            $this->assertSame(0, $secondPattern->calls);
+            $resetting->start();
+            $this->assertSame('data', $resetting->getReturn());
+            $this->assertSame(0, $calls->old);
+            $this->assertSame(0, $calls->new);
+
+            $reading->resume();
+            $this->assertSame('data', $reading->getReturn());
+            $this->assertSame(1, $firstPattern->calls);
+            $this->assertSame(1, $secondPattern->calls);
+            $this->assertSame($matches ? 2 : 0, $calls->old);
+            $this->assertSame(0, $calls->new);
+
+            $this->assertSame('data', file_get_contents($path));
+            $this->assertSame($matches ? 2 : 0, $calls->old);
+            $this->assertSame($reregister ? 1 : 0, $calls->new);
+            if (!$reregister) {
+                $native = fopen($path, 'r');
+                $this->assertNotFalse($native);
+                $this->assertSame('plainfile', stream_get_meta_data($native)['wrapper_type']);
+                fclose($native);
+            }
+        } finally {
+            if ($reading->isSuspended()) {
+                $reading->resume();
+            }
+            Pipe::reset();
+        }
+    }
+
+    /**
+     * @return iterable<string, list{bool, bool}>
+     */
+    public static function patternResetCases(): iterable
+    {
+        yield 'matched, reset' => [true, false];
+        yield 'unmatched, reset' => [false, false];
+        yield 'matched, reset and register' => [true, true];
+        yield 'unmatched, reset and register' => [false, true];
+    }
+
+    public function testResetDuringPatternEvaluationPreservesExclusionsAndNewRegistrationUsesResetState(): void
+    {
+        $this->ensureClassesLoaded([NativeStreamOpenException::class, StreamRequest::class, StreamResponse::class]);
+        $path = $this->trackTemporaryFile($this->createTemporaryFile('pipeline-fiber-exclusion-') . '.php');
+        $this->assertSame(4, file_put_contents($path, 'data'));
+        $extension = Pattern::ext('php');
+        ExtRegistry::get('php')->exclude('.php');
+        $this->assertFalse(Pipe::matches($extension, $path));
+        $pattern = new class($path) implements PathPatternInterface {
+            public function __construct(
+                private string $path,
+            ) {
+            }
+
+            public function matches(string $path): bool
+            {
+                if ($path === $this->path) {
+                    Fiber::suspend('matching');
+                }
+
+                return false;
+            }
+        };
+        $calls = new class() {
+            public int $old = 0;
+
+            public int $new = 0;
+        };
+        Pipe::before(static fn (StreamRequest $request): StreamRequest => $request, pattern: $pattern);
+        Pipe::before(static function (StreamRequest $request) use ($calls): StreamRequest {
+            ++$calls->old;
+
+            return $request;
+        }, pattern: $extension);
+        $reading = new Fiber(static fn (): string|false => file_get_contents($path));
+        $resetting = new Fiber(static function () use ($calls, $extension): void {
+            Pipe::reset();
+            Pipe::before(static function (StreamRequest $request) use ($calls): StreamRequest {
+                ++$calls->new;
+
+                return $request;
+            }, pattern: $extension);
+        });
+        try {
+            $this->assertSame('matching', $reading->start());
+            $resetting->start();
+            $reading->resume();
+            $this->assertSame('data', $reading->getReturn());
+            $this->assertSame(0, $calls->old);
+            $this->assertSame(0, $calls->new);
+            $this->assertTrue(Pipe::matches($extension, $path));
+            $this->assertSame('data', file_get_contents($path));
+            $this->assertSame(0, $calls->old);
+            $this->assertSame(1, $calls->new);
+        } finally {
+            if ($reading->isSuspended()) {
+                $reading->resume();
+            }
+            Pipe::reset();
+        }
+    }
+
+    public function testExclusionAddedDuringPatternEvaluationAppliesToLaterReads(): void
+    {
+        $this->ensureClassesLoaded([NativeStreamOpenException::class, StreamRequest::class, StreamResponse::class]);
+        $path = $this->trackTemporaryFile($this->createTemporaryFile('pipeline-fiber-exclusion-add-') . '.php');
+        $this->assertSame(4, file_put_contents($path, 'data'));
+        $registry = ExtRegistry::get('php');
+        $pattern = new class($path) implements PathPatternInterface {
+            private bool $paused = false;
+
+            public function __construct(
+                private string $path,
+            ) {
+            }
+
+            public function matches(string $path): bool
+            {
+                if ($path === $this->path && !$this->paused) {
+                    $this->paused = true;
+                    Fiber::suspend('matching');
+                }
+
+                return false;
+            }
+        };
+        $calls = new class() {
+            public int $count = 0;
+        };
+        $extension = Pattern::ext('php');
+        Pipe::before(static fn (StreamRequest $request): StreamRequest => $request, pattern: $pattern);
+        Pipe::before(static function (StreamRequest $request) use ($calls): StreamRequest {
+            ++$calls->count;
+
+            return $request;
+        }, pattern: $extension);
+        $reading = new Fiber(static fn (): string|false => file_get_contents($path));
+        $changing = new Fiber(static function () use ($registry): void {
+            $registry->exclude('.php');
+        });
+        try {
+            $this->assertSame('matching', $reading->start());
+            $changing->start();
+            $reading->resume();
+            $this->assertSame('data', $reading->getReturn());
+            $this->assertSame(1, $calls->count);
+            $this->assertSame('data', file_get_contents($path));
+            $this->assertSame(1, $calls->count);
+        } finally {
+            if ($reading->isSuspended()) {
+                $reading->resume();
             }
             Pipe::reset();
         }

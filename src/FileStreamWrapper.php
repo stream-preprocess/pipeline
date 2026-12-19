@@ -71,6 +71,8 @@ use const STREAM_URL_STAT_QUIET;
 use const STREAM_USE_PATH;
 
 /**
+ * @internal
+ *
  * @phpstan-type stats = array{
  *     0: int, 1: int, 2: int, 3: int, 4: int, 5: int, 6: int,
  *     7: int, 8: int, 9: int, 10: int, 11: int, 12: int,
@@ -112,12 +114,11 @@ final class FileStreamWrapper
     private static function native(Closure $operation): mixed
     {
         $wasRegistered = FileWrapperState::$registered;
-        $inStreamOpen = self::openDepth(Fiber::getCurrent()) > 0;
-        if (!$wasRegistered && $inStreamOpen) {
-            // The native wrapper was already restored while this read was suspended.
+        if (!$wasRegistered) {
+            // The pipeline has not been registered, or it was reset during a read.
             return $operation();
         }
-        if (!$wasRegistered || FileWrapperState::$active) {
+        if (FileWrapperState::$active) {
             stream_wrapper_restore('file');
             FileWrapperState::$active = false;
         }
@@ -126,7 +127,7 @@ final class FileStreamWrapper
             return $operation();
         } finally {
             // A reset during the operation must not reinstall the pipeline wrapper.
-            if (FileWrapperState::$registered || !$wasRegistered) {
+            if (FileWrapperState::$registered) {
                 stream_wrapper_unregister('file');
                 stream_wrapper_register('file', self::class);
                 FileWrapperState::$active = FileWrapperState::$registered;
@@ -169,7 +170,10 @@ final class FileStreamWrapper
             if ($depth > 0 || !str_starts_with($mode, 'r') || str_contains($mode, '+')) {
                 $stream = self::nativeOpen($path, $mode, $options, $this->context ?? null);
             } else {
-                $stream = Pipe::process(new StreamRequest($path, $mode, $options, context: $this->context ?? null))->getStream();
+                $pipeline = Pipe::resolve($path);
+                $stream = $pipeline === null
+                    ? self::nativeOpen($path, $mode, $options, $this->context ?? null)
+                    : $pipeline(new StreamRequest($path, $mode, $options, context: $this->context ?? null))->getStream();
             }
 
             if (!is_resource($stream)) {
@@ -196,6 +200,14 @@ final class FileStreamWrapper
         } finally {
             self::setOpenDepth($fiber, $depth);
         }
+    }
+
+    /**
+     * @return resource
+     */
+    public function stream_cast(int $cast_as): mixed
+    {
+        return $this->stream;
     }
 
     /**

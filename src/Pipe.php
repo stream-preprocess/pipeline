@@ -91,6 +91,7 @@ final class Pipe
     {
         if (!FileWrapperState::$registered) {
             class_exists(FileStreamWrapper::class);
+            class_exists(ExtRegistry::class);
             if (!stream_wrapper_unregister('file')) {
                 throw new \RuntimeException('Unable to unregister file wrapper.');
             }
@@ -121,17 +122,30 @@ final class Pipe
         }
     }
 
+    /**
+     * Tests a path using the pipeline's pattern rules and current extension exclusions.
+     * A null pattern matches every path.
+     * Extension exclusions are captured when this call begins.
+     */
     public static function matches(?PathPatternInterface $pattern, string $path): bool
+    {
+        return self::matchesWithExclusions($pattern, $path, ExtRegistry::snapshot());
+    }
+
+    /**
+     * @param array<string, list<string>> $exclusions
+     */
+    private static function matchesWithExclusions(?PathPatternInterface $pattern, string $path, array $exclusions): bool
     {
         if ($pattern === null) {
             return true;
         }
         if ($pattern instanceof Ext) {
-            return $pattern->matches($path) && !ExtRegistry::get($pattern->extension)->excludes($path);
+            return $pattern->matches($path) && !ExtRegistry::matchesExclusions($path, $exclusions[$pattern->extension] ?? []);
         }
         if ($pattern instanceof AllOf) {
             foreach ($pattern->patterns as $child) {
-                if (!self::matches($child, $path)) {
+                if (!self::matchesWithExclusions($child, $path, $exclusions)) {
                     return false;
                 }
             }
@@ -140,7 +154,7 @@ final class Pipe
         }
         if ($pattern instanceof AnyOf) {
             foreach ($pattern->patterns as $child) {
-                if (self::matches($child, $path)) {
+                if (self::matchesWithExclusions($child, $path, $exclusions)) {
                     return true;
                 }
             }
@@ -148,16 +162,43 @@ final class Pipe
             return false;
         }
         if ($pattern instanceof Not) {
-            return !self::matches($pattern->pattern, $path);
+            return !self::matchesWithExclusions($pattern->pattern, $path, $exclusions);
         }
 
         return $pattern->matches($path);
     }
 
-    public static function process(StreamRequest $request): StreamResponse
+    /**
+     * @internal
+     * @return (Closure(StreamRequest): StreamResponse)|null
+     */
+    public static function resolve(string $path): ?Closure
     {
-        $handlers = array_filter(self::$handlers, static fn (array $item): bool => self::matches($item['pattern'], $request->path));
+        $handlers = self::matchingHandlers($path);
+        if ($handlers === []) {
+            return null;
+        }
+
+        return static fn (StreamRequest $request): StreamResponse => self::processHandlers($request, $handlers);
+    }
+
+    /**
+     * @phpstan-return list<handler>
+     */
+    private static function matchingHandlers(string $path): array
+    {
+        $exclusions = ExtRegistry::snapshot();
+        $handlers = array_filter(self::$handlers, static fn (array $item): bool => self::matchesWithExclusions($item['pattern'], $path, $exclusions));
         usort($handlers, static fn (array $a, array $b): int => [$a['priority'], $a['order']] <=> [$b['priority'], $b['order']]);
+
+        return $handlers;
+    }
+
+    /**
+     * @phpstan-param list<handler> $handlers
+     */
+    private static function processHandlers(StreamRequest $request, array $handlers): StreamResponse
+    {
         foreach ($handlers as $item) {
             if ($item['kind'] === 'before') {
                 $callback = $item['callback'];

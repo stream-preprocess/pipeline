@@ -87,8 +87,18 @@ final class Pipe
      * Reset registered handlers and ExtRegistry exclusions (primarily for testing and worker cleanup).
      */
     public static function reset(): void;
+
+    /**
+     * Match a path using the pipeline's pattern rules and extension exclusions.
+     * A null pattern matches every path.
+     */
+    public static function matches(?PathPatternInterface $pattern, string $path): bool;
 }
 ```
+
+`FileStreamWrapper` and `Pipe::resolve()` are internal implementation details. Their public visibility allows PHP's stream wrapper machinery and the pipeline to invoke them; applications should register handlers through `Pipe` instead.
+
+If a lazy response opens its underlying file after `Pipe::reset()`, it uses the current `file://` wrapper without registering the pipeline again. In particular, a different wrapper registered after the reset is not replaced by the pending response.
 
 ### Priority Phases (`transform()` Ordering)
 
@@ -130,6 +140,12 @@ enum Priority: int
    * Both `StreamRequest` and `StreamResponse` expose PSR-7 style `getAttribute(string $name)` / `withAttribute(string $name, mixed $value)`.
    * Future bridge packages (e.g., `stream-preprocess/php-parser`) can store a lazily parsed AST under a shared key, allowing multiple transformers (macros, Infection, typephp, unfinal) to mutate the **same AST** and pretty-print it **once** at the very end—while keeping `stream-preprocess/pipeline` itself free of parser dependencies.
 
+### Stream casting and selection
+
+`stream_cast()` returns the stream used by the wrapper, including a stream returned by a transformer. `stream_select()` can therefore select the wrapper when the underlying stream supports selection; a non-selectable stream such as `php://memory` remains non-selectable.
+
+Selection does not reliably detect data already buffered inside the underlying stream. For example, if a transformer returns a socket after partially reading it, the socket may retain unread bytes in its PHP buffer while `stream_select()` on the wrapper reports it as not ready and emits a buffered-data warning. The bytes remain readable. Callers must not rely on wrapper selection to detect data buffered in an underlying stream; a blocking selection may wait even when such data is available.
+
 ## 6. Path Filtering & `ExtRegistry`
 
 To avoid unnecessary I/O and eliminate repetitive path-checking boilerplate inside every middleware/transformer, registration methods accept an optional `pattern` parameter implementing `PathPatternInterface`.
@@ -144,6 +160,8 @@ interface PathPatternInterface
 ```
 
 * **Short-circuit optimization:** If no registered `before`, `middleware`, or `transform` matches the opened file path, the pipeline MUST bypass all processing and fall back directly to native `fopen()`.
+
+When a native file open fails while the pipeline wrapper is registered, PHP can emit both the underlying `fopen()` warning and a wrapper failure warning, including for unmatched paths and bypassed modes. A custom error handler can receive both; if it throws on the first, the exception propagates before the second warning. PHP still calls custom error handlers for warnings suppressed with `@`; handlers can inspect `error_reporting()` to check suppression.
 
 ### Built-in Pattern Primitives
 
@@ -163,6 +181,8 @@ With **Option B (Resolution-time Registry Lookup)**:
 2. **Preprocessors simply use `Pattern::ext('php')`.**
 3. **Frameworks/apps declare exclusions via `ExtRegistry`.**
 4. **The `Pipe` matcher resolves `ExtRegistry` rules at evaluation time** when matching a `StreamRequest` path against registered `Ext` patterns (whereas `Suffix` bypasses `ExtRegistry`).
+
+Each pipeline selection captures the current handler registrations and a snapshot of extension exclusion lists before evaluating any pattern. `Pipe::matches()` also takes a snapshot at the start of each call. The same snapshot is used throughout nested combinators and all handlers selected for a read. If a pattern suspends a Fiber, subsequent exclusion additions or resets affect later evaluations, not the one in progress. Custom patterns may still observe changes to their own mutable state.
 
 ```php
 use StreamPreprocess\Pipeline\Pattern;

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace StreamPreprocess\Pipeline;
 
+use Fiber;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -92,5 +93,91 @@ final class PatternTest extends TestCase
         $this->assertTrue(Pipe::matches($extension, 'VIEW.PHP'));
         Pipe::reset();
         $this->assertTrue(Pipe::matches($extension, 'VIEW.blade.php'));
+    }
+
+    public function testRegistryReusesNormalizedExtensionAndPreservesExclusions(): void
+    {
+        ExtRegistry::get('php')->exclude('.blade.php');
+        ExtRegistry::get('.PHP')->exclude('.other.php');
+
+        $extension = Pattern::ext('php');
+        $this->assertFalse(Pipe::matches($extension, 'view.blade.php'));
+        $this->assertFalse(Pipe::matches($extension, 'view.other.php'));
+        $this->assertTrue(Pipe::matches($extension, 'view.php'));
+    }
+
+    public function testRegistryExcludesPathsBySuffixCaseInsensitively(): void
+    {
+        $registry = ExtRegistry::get('php');
+        $this->assertFalse($registry->excludes('VIEW.BLADE.PHP'));
+        $registry->exclude('.blade.php')->exclude('.FORCE.PHP');
+
+        $this->assertTrue($registry->excludes('VIEW.BLADE.PHP'));
+        $this->assertTrue($registry->excludes('view.force.php'));
+        $this->assertFalse($registry->excludes('view.blade.php.txt'));
+        $this->assertFalse($registry->excludes('view.php'));
+    }
+
+    public function testSnapshotPreservesExclusionsForEachExtension(): void
+    {
+        ExtRegistry::get('php')->exclude('.blade.php');
+        ExtRegistry::get('inc')->exclude('.template.inc');
+
+        $php = Pattern::ext('php');
+        $inc = Pattern::ext('inc');
+        $this->assertFalse(Pipe::matches($php, 'view.blade.php'));
+        $this->assertFalse(Pipe::matches($inc, 'view.template.inc'));
+        $this->assertTrue(Pipe::matches($php, 'view.php'));
+        $this->assertTrue(Pipe::matches($inc, 'view.inc'));
+    }
+
+    #[DataProvider('exclusionChanges')]
+    public function testNestedMatcherUsesExclusionsFromStartOfEvaluation(bool $excludedAtStart): void
+    {
+        $registry = ExtRegistry::get('php');
+        if ($excludedAtStart) {
+            $registry->exclude('.blade.php');
+        }
+        $pause = new class() implements PathPatternInterface {
+            public function matches(string $path): bool
+            {
+                Fiber::suspend('matching');
+
+                return true;
+            }
+        };
+        $pattern = Pattern::allOf(
+            $pause,
+            Pattern::anyOf(Pattern::suffix('.inc'), Pattern::not(Pattern::not(Pattern::ext('php')))),
+        );
+        $evaluating = new Fiber(static fn (): bool => Pipe::matches($pattern, 'view.blade.php'));
+        $changing = new Fiber(static function () use ($excludedAtStart, $registry): void {
+            if ($excludedAtStart) {
+                Pipe::reset();
+                ExtRegistry::get('php')->exclude('.other.php');
+            } else {
+                $registry->exclude('.blade.php');
+            }
+        });
+        try {
+            $this->assertSame('matching', $evaluating->start());
+            $changing->start();
+            $evaluating->resume();
+            $this->assertSame(!$excludedAtStart, $evaluating->getReturn());
+            $this->assertSame($excludedAtStart, Pipe::matches(Pattern::ext('php'), 'view.blade.php'));
+        } finally {
+            if ($evaluating->isSuspended()) {
+                $evaluating->resume();
+            }
+        }
+    }
+
+    /**
+     * @return iterable<string, list{bool}>
+     */
+    public static function exclusionChanges(): iterable
+    {
+        yield 'reset exclusions' => [true];
+        yield 'add exclusion' => [false];
     }
 }

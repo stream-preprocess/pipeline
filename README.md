@@ -65,9 +65,13 @@ Only read-only modes beginning with `r` pass through the pipeline. Write, append
 
 `Pipe::reset()` removes all registered handlers, clears extension exclusions, and restores PHP's native `file://` wrapper. It affects the whole process, so call it when the pipeline is no longer needed, such as during test or worker cleanup. It does not restore a custom wrapper that was registered before the pipeline.
 
+## File open warnings
+
+While the pipeline wrapper is registered, a failed native file open can produce both the underlying `fopen()` warning and a wrapper failure warning. See [the design document](docs/DESIGN.md) for details.
+
 ## Fibers
 
-The wrapper and registered handlers are shared by all fibers in the process. A handler can suspend while another fiber reads through the pipeline. If `Pipe::reset()` is called while a read is suspended, the in-progress read continues with the handlers already selected for it; subsequent reads use the reset state.
+The wrapper and registered handlers are shared by all fibers in the process. A handler can suspend while another fiber reads through the pipeline. In-progress reads continue with the registrations and extension exclusions captured at the start of pattern evaluation.
 
 The pipeline temporarily restores PHP's native `file://` wrapper while performing native file operations. If user code invoked during one of those operations—for example, an error handler—suspends its fiber, another fiber can read directly through the native wrapper and bypass the pipeline. Avoid suspending from such callbacks while the pipeline is active.
 
