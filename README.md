@@ -149,6 +149,10 @@ See the [API & Behavior Reference](docs/api.md) for all classes, interfaces, pat
 - [Pipeline Design](docs/DESIGN.md) — design rationale for the pipeline.
 - [Architecture](https://github.com/stream-preprocess/stream-preprocess/blob/master/docs/architecture.md) — package relationships and the direction of the ecosystem.
 
+## Support
+
+Report bugs and request features in the [monorepo issue tracker](https://github.com/stream-preprocess/stream-preprocess/issues). For security vulnerabilities, see the [security policy](https://github.com/stream-preprocess/.github/blob/master/SECURITY.md).
+
 ## Development
 
 See the monorepo's [contributing guide](https://github.com/stream-preprocess/stream-preprocess/blob/master/CONTRIBUTING.md) for setup and development instructions.

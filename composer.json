@@ -2,6 +2,9 @@
     "name": "stream-preprocess/pipeline",
     "description": "A composable stream preprocessing pipeline for PHP",
     "license": "MIT",
+    "support": {
+        "issues": "https://github.com/stream-preprocess/stream-preprocess/issues"
+    },
     "require": {
         "php": "^8.3"
     },
