@@ -10,24 +10,19 @@ use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use RuntimeException;
 use SplFileInfo;
+use StreamPreprocess\Pipeline\Internal\AtomicFileWriter;
 use StreamPreprocess\Pipeline\Internal\FileLoader;
 use StreamPreprocess\Pipeline\Pipeline;
 use StreamPreprocess\Pipeline\StreamRequest;
-use Throwable;
 use function array_reverse;
 use function basename;
-use function copy;
 use function dirname;
 use function fclose;
-use function file_exists;
-use function file_put_contents;
 use function implode;
 use function is_dir;
 use function is_file;
 use function is_resource;
-use function mkdir;
 use function realpath;
-use function rename;
 use function rtrim;
 use function sort;
 use function str_replace;
@@ -35,8 +30,6 @@ use function str_starts_with;
 use function stream_get_contents;
 use function strlen;
 use function substr;
-use function tempnam;
-use function unlink;
 use const DIRECTORY_SEPARATOR;
 
 /**
@@ -71,7 +64,7 @@ final readonly class BuildRunner
             if ($this->unmatched === UnmatchedFilePolicy::Skip) {
                 return BuildFileOutcome::Skipped;
             }
-            $this->copyAtomically($sourcePath, $targetPath);
+            AtomicFileWriter::copy($sourcePath, $targetPath);
 
             return BuildFileOutcome::Copied;
         }
@@ -84,7 +77,7 @@ final readonly class BuildRunner
             if ($contents === false) {
                 throw new RuntimeException('Unable to read transformed stream for: ' . $sourcePath);
             }
-            $this->writeAtomically($targetPath, $contents);
+            AtomicFileWriter::write($targetPath, $contents);
         } finally {
             if (is_resource($stream)) {
                 fclose($stream);
@@ -109,7 +102,7 @@ final readonly class BuildRunner
             throw new InvalidArgumentException('Target directory must not be the same as or inside source directory: ' . $targetDir);
         }
 
-        $this->ensureDirectory($targetDir);
+        AtomicFileWriter::ensureDirectory($targetDir);
 
         $relativePaths = $this->collectRelativeFiles($realSource);
         $transformed = [];
@@ -150,64 +143,6 @@ final readonly class BuildRunner
         sort($files);
 
         return $files;
-    }
-
-    private function copyAtomically(string $sourcePath, string $targetPath): void
-    {
-        $directory = dirname($targetPath);
-        $this->ensureDirectory($directory);
-        $tempPath = $this->createTemporaryFile($directory);
-        try {
-            if (!copy($sourcePath, $tempPath)) {
-                throw new RuntimeException('Unable to copy file to temporary location: ' . $sourcePath);
-            }
-            if (!rename($tempPath, $targetPath)) {
-                throw new RuntimeException('Unable to move built file into place: ' . $targetPath);
-            }
-        } catch (Throwable $error) {
-            if (file_exists($tempPath)) {
-                @unlink($tempPath);
-            }
-            throw $error;
-        }
-    }
-
-    private function writeAtomically(string $targetPath, string $contents): void
-    {
-        $directory = dirname($targetPath);
-        $this->ensureDirectory($directory);
-        $tempPath = $this->createTemporaryFile($directory);
-        try {
-            $written = file_put_contents($tempPath, $contents);
-            if ($written === false || $written !== strlen($contents)) {
-                throw new RuntimeException('Unable to write transformed file: ' . $targetPath);
-            }
-            if (!rename($tempPath, $targetPath)) {
-                throw new RuntimeException('Unable to move built file into place: ' . $targetPath);
-            }
-        } catch (Throwable $error) {
-            if (file_exists($tempPath)) {
-                @unlink($tempPath);
-            }
-            throw $error;
-        }
-    }
-
-    private function createTemporaryFile(string $directory): string
-    {
-        $tempPath = tempnam($directory, '.sp-build-');
-        if ($tempPath === false) {
-            throw new RuntimeException('Unable to create temporary file in: ' . $directory);
-        }
-
-        return $tempPath;
-    }
-
-    private function ensureDirectory(string $directory): void
-    {
-        if (!is_dir($directory) && !mkdir($directory, 0777, true) && !is_dir($directory)) {
-            throw new RuntimeException('Unable to create directory: ' . $directory);
-        }
     }
 
     private function resolvePathWithExistingAncestor(string $path): string

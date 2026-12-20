@@ -9,6 +9,7 @@ use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\UsesClass;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
+use StreamPreprocess\Pipeline\Internal\AtomicFileWriter;
 use StreamPreprocess\Pipeline\Internal\FileLoader;
 use StreamPreprocess\Pipeline\Internal\FileWrapperState;
 use StreamPreprocess\Pipeline\Runner\BuildFileOutcome;
@@ -38,6 +39,7 @@ use function unlink;
 
 #[CoversClass(BuildRunner::class)]
 #[CoversClass(BuildResult::class)]
+#[CoversClass(AtomicFileWriter::class)]
 #[CoversClass(FileLoader::class)]
 #[UsesClass(Pipeline::class)]
 #[UsesClass(Internal\Pipeline::class)]

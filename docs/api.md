@@ -12,6 +12,7 @@ This document describes the public API of `stream-preprocess/pipeline` (`StreamP
 - [Registration & Lifecycle (`Pipe`)](#registration--lifecycle-pipe)
 - [Standalone Pipeline (`Pipeline`)](#standalone-pipeline-pipeline)
 - [Build Runner (`Runner\BuildRunner`)](#build-runner-runnerbuildrunner)
+- [Autoloader Runner (`Runner\AutoloaderRunner`)](#autoloader-runner-runnerautoloaderrunner)
 - [Priority Phases (`Priority`)](#priority-phases-priority)
 - [Request & Response (`StreamRequest`, `StreamResponse`)](#request--response-streamrequest-streamresponse)
   - [`StreamRequest`](#streamrequest)
@@ -196,6 +197,45 @@ $result = $runner->buildDirectory(__DIR__ . '/src', __DIR__ . '/build/src');
   - Does not delete pre-existing unrelated files in `$targetDir`; clean the output directory beforehand if a clean rebuild is required.
 - **`__FILE__`, `__DIR__`, and stack traces**:
   - Built files are plain PHP files executed from `$targetDir`, so `__FILE__`, `__DIR__`, and stack traces reflect the built output paths.
+
+---
+
+## Autoloader Runner (`Runner\AutoloaderRunner`)
+
+Namespace: `StreamPreprocess\Pipeline\Runner`
+
+`AutoloaderRunner` intercepts class loading through a standalone `Pipeline` without registering the global `file://` stream wrapper.
+
+```php
+use StreamPreprocess\Pipeline\Pattern;
+use StreamPreprocess\Pipeline\Pipeline;
+use StreamPreprocess\Pipeline\Runner\AutoloaderRunner;
+
+/** @var \Composer\Autoload\ClassLoader $composerLoader */
+$pipeline = (new Pipeline())
+    ->transform($transformer, pattern: Pattern::ext('php'));
+
+$runner = new AutoloaderRunner(
+    $pipeline,
+    $composerLoader->findFile(...),
+    __DIR__ . '/var/cache/preprocess',
+);
+$runner->register();
+```
+
+- **`AutoloaderRunner::__construct(Pipeline $pipeline, Closure $fileResolver, string $cacheDir)`**:
+  - `$fileResolver` has signature `Closure(string): (string|false|null)`, matching Composer's `ClassLoader::findFile(...)` directly with zero Composer dependency.
+  - Throws `InvalidArgumentException` if `$cacheDir` is empty.
+- **`register(bool $prepend = true): void` / `unregister(): void` / `isRegistered(): bool`**:
+  - Prepends the autoloader by default so it runs ahead of existing autoloaders such as Composer. Both `register()` and `unregister()` are idempotent.
+- **`loadClass(string $class): bool`**:
+  - Returns `false` without invoking `$fileResolver` if `$class` is already declared (class, interface, trait, or enum).
+  - Returns `false` (delegating to subsequent autoloaders) if `$fileResolver` returns `false`, `null`, an empty string, or a non-existent path.
+  - When no handler matches (`Pipeline::resolve()` returns `null`), requires the original file directly without touching `$cacheDir`.
+  - When handlers match, transforms the source, writes it atomically into `$cacheDir`, and requires the cached file in an isolated static scope. Transformation errors propagate without leaving partial cache files behind.
+- **Scope & caveats**:
+  - Only autoloaded class/interface/trait/enum files are intercepted; raw `include`/`require` calls and non-class function files are not covered.
+  - Transformed classes are required from `$cacheDir`, so `__FILE__` and `__DIR__` inside transformed classes reflect the cached file path, whereas unmatched classes retain their original path.
 
 ---
 
@@ -427,6 +467,7 @@ The following classes are `@internal` and not part of the public backward-compat
 - `StreamPreprocess\Pipeline\FileStreamWrapper` (public only so PHP's stream wrapper subsystem can instantiate and invoke it)
 - `StreamPreprocess\Pipeline\Pipe::resolve()`
 - `StreamPreprocess\Pipeline\Pipe::process()`
+- `StreamPreprocess\Pipeline\Internal\AtomicFileWriter`
 - `StreamPreprocess\Pipeline\Internal\FileLoader`
 - `StreamPreprocess\Pipeline\Internal\FileWrapperState`
 - `StreamPreprocess\Pipeline\Internal\NativeStreamOpenException`
