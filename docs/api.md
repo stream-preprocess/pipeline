@@ -152,6 +152,10 @@ $pipeline = (new Pipeline())
   - `matches(?PathPatternInterface $pattern, string $path): bool` — evaluates `$pattern` using this instance's local exclusions (`null` matches every path).
   - `resolve(string $path, HandlerInterface $loader): ?HandlerInterface` — matches handlers against `$path` using a snapshot of current registrations and local exclusions. Returns `null` when no handler matches (allowing callers such as autoloaders or builders to take a fast bypass path), or a reusable `HandlerInterface` wrapping `$loader`.
   - `process(StreamRequest $request, HandlerInterface $loader): StreamResponse` — runs matching handlers for `$request`, or delegates directly to `$loader->handle($request)` when no handler matches.
+- **Attaching to the `file://` stream wrapper**:
+  - `Pipe::attach(Pipeline $pipeline): void` — installs the `file://` wrapper (if not already registered) and routes `file://` reads and `Pipe::matches()` through `$pipeline` (using `$pipeline`'s local exclusions, superseding any prior static `Pipe` registrations until `Pipe::reset()`).
+  - Calling `Pipe::before()`, `Pipe::middleware()`, or `Pipe::transform()` while a `Pipeline` is attached throws `LogicException`.
+  - Calling `Pipe::reset()` detaches `$pipeline` and restores PHP's native `file://` wrapper without clearing `$pipeline`'s own handlers or exclusions, allowing the same `Pipeline` instance to be reused.
 
 Because `Pipeline` does not own the underlying source I/O, callers provide the terminal `HandlerInterface $loader` and remain responsible for closing any underlying resources opened by `$loader` if downstream handlers replace the returned stream.
 

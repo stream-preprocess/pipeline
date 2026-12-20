@@ -4,22 +4,29 @@ declare(strict_types=1);
 
 namespace StreamPreprocess\Pipeline;
 
+use LogicException;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\Attributes\UsesClass;
 use PHPUnit\Framework\TestCase;
 use StreamPreprocess\Pipeline\Internal\FileWrapperState;
 use StreamPreprocess\Pipeline\Pattern\ExtRegistry;
 use function fclose;
+use function file_get_contents;
+use function file_put_contents;
 use function fopen;
 use function fwrite;
 use function is_string;
+use function rename;
 use function rewind;
 use function stream_get_contents;
 use function strlen;
 
 #[CoversClass(Pipeline::class)]
+#[CoversClass(Pipe::class)]
 #[CoversClass(Internal\Pipeline::class)]
+#[UsesClass(FileStreamWrapper::class)]
 #[UsesClass(Pattern::class)]
 #[UsesClass(Pattern\AllOf::class)]
 #[UsesClass(Pattern\Ext::class)]
@@ -31,9 +38,11 @@ use function strlen;
 #[RunTestsInSeparateProcesses]
 final class StandalonePipelineTest extends TestCase
 {
+    use CreatesTemporaryFiles;
+
     protected function tearDown(): void
     {
-        ExtRegistry::reset();
+        Pipe::reset();
     }
 
     public function testFluentRegistrationOrderingAndExecutionWithoutWrapper(): void
@@ -171,6 +180,96 @@ final class StandalonePipelineTest extends TestCase
         $this->assertInstanceOf(HandlerInterface::class, $handler);
         $this->assertSame('hello!', $this->readResponse($handler->handle(new StreamRequest('/app/Index.php'))));
         $this->assertSame('hello!', $this->readResponse($handler->handle(new StreamRequest('/app/Index.php'))));
+    }
+
+    public function testPipeAttachActivatesWrapperPreservesPipelineOnResetAndDelegatesMatchesAndProcess(): void
+    {
+        $temporaryPath = $this->createTemporaryFile('attach-');
+        $path = $this->trackTemporaryFile($temporaryPath . '.php');
+        $this->assertTrue(rename($temporaryPath, $path));
+        $this->assertSame(4, file_put_contents($path, 'base'));
+
+        ExtRegistry::get('php')->exclude('.php');
+
+        $pipeline = (new Pipeline())
+            ->exclude('php', '.blade.php')
+            ->transform(function (StreamResponse $response): StreamResponse {
+                $contents = stream_get_contents($response->getStream());
+                $this->assertNotFalse($contents);
+
+                return $response->withResource($this->memoryStream($contents . ':attached'));
+            }, pattern: Pattern::allOf(Pattern::ext('php'), Pattern::suffix($path)));
+
+        Pipe::attach($pipeline);
+        $this->assertTrue(FileWrapperState::$registered);
+        $this->assertTrue(Pipe::matches(Pattern::ext('php'), $path));
+        $this->assertFalse(Pipe::matches(Pattern::ext('php'), '/app/view.blade.php'));
+        $this->assertSame('base:attached', file_get_contents($path));
+        $this->assertSame('mem:attached', $this->readResponse(Pipe::process(new StreamRequest($path), $this->memoryLoader('mem'))));
+
+        Pipe::reset();
+        $this->assertFalse(FileWrapperState::$registered);
+        $this->assertSame('base', file_get_contents($path));
+
+        // Resetting Pipe detaches without clearing the standalone Pipeline.
+        $this->assertSame('mem:attached', $this->readResponse($pipeline->process(new StreamRequest($path), $this->memoryLoader('mem'))));
+        Pipe::attach($pipeline);
+        $this->assertSame('base:attached', file_get_contents($path));
+    }
+
+    public function testPipeAttachClearsPriorStaticRegistrations(): void
+    {
+        $path = $this->createTemporaryFile('attach-replace-');
+        $this->assertSame(4, file_put_contents($path, 'base'));
+        $pattern = Pattern::suffix($path);
+
+        Pipe::transform(function (StreamResponse $response): StreamResponse {
+            $contents = stream_get_contents($response->getStream());
+            $this->assertNotFalse($contents);
+
+            return $response->withResource($this->memoryStream($contents . ':static'));
+        }, pattern: $pattern);
+
+        $pipeline = (new Pipeline())
+            ->transform(function (StreamResponse $response): StreamResponse {
+                $contents = stream_get_contents($response->getStream());
+                $this->assertNotFalse($contents);
+
+                return $response->withResource($this->memoryStream($contents . ':attached'));
+            }, pattern: $pattern);
+
+        Pipe::attach($pipeline);
+        $this->assertSame('base:attached', file_get_contents($path));
+
+        Pipe::reset();
+        Pipe::before(static fn (StreamRequest $request): StreamRequest => $request, pattern: $pattern);
+        $this->assertSame('base', file_get_contents($path));
+    }
+
+    /**
+     * @param 'before'|'middleware'|'transform' $method
+     */
+    #[DataProvider('staticRegistrationMethods')]
+    public function testStaticRegistrationThrowsWhilePipelineIsAttached(string $method): void
+    {
+        Pipe::attach(new Pipeline());
+
+        $this->expectException(LogicException::class);
+        match ($method) {
+            'before' => Pipe::before(static fn (StreamRequest $request): StreamRequest => $request),
+            'middleware' => Pipe::middleware(static fn (StreamRequest $request, HandlerInterface $next): StreamResponse => $next->handle($request)),
+            'transform' => Pipe::transform(static fn (StreamResponse $response): StreamResponse => $response),
+        };
+    }
+
+    /**
+     * @return iterable<string, list{'before'|'middleware'|'transform'}>
+     */
+    public static function staticRegistrationMethods(): iterable
+    {
+        yield 'before' => ['before'];
+        yield 'middleware' => ['middleware'];
+        yield 'transform' => ['transform'];
     }
 
     private function readResponse(StreamResponse $response): string
