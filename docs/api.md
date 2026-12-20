@@ -11,6 +11,7 @@ This document describes the public API of `stream-preprocess/pipeline` (`StreamP
   - [Middleware Wrapping Order](#middleware-wrapping-order)
 - [Registration & Lifecycle (`Pipe`)](#registration--lifecycle-pipe)
 - [Standalone Pipeline (`Pipeline`)](#standalone-pipeline-pipeline)
+- [Build Runner (`Runner\BuildRunner`)](#build-runner-runnerbuildrunner)
 - [Priority Phases (`Priority`)](#priority-phases-priority)
 - [Request & Response (`StreamRequest`, `StreamResponse`)](#request--response-streamrequest-streamresponse)
   - [`StreamRequest`](#streamrequest)
@@ -158,6 +159,43 @@ $pipeline = (new Pipeline())
   - Calling `Pipe::reset()` detaches `$pipeline` and restores PHP's native `file://` wrapper without clearing `$pipeline`'s own handlers or exclusions, allowing the same `Pipeline` instance to be reused.
 
 Because `Pipeline` does not own the underlying source I/O, callers provide the terminal `HandlerInterface $loader` and remain responsible for closing any underlying resources opened by `$loader` if downstream handlers replace the returned stream.
+
+---
+
+## Build Runner (`Runner\BuildRunner`)
+
+Namespace: `StreamPreprocess\Pipeline\Runner`
+
+`BuildRunner` executes a standalone `Pipeline` ahead-of-time (AOT) against individual files or entire directory trees without registering the `file://` stream wrapper.
+
+```php
+use StreamPreprocess\Pipeline\Pattern;
+use StreamPreprocess\Pipeline\Pipeline;
+use StreamPreprocess\Pipeline\Runner\BuildRunner;
+use StreamPreprocess\Pipeline\Runner\UnmatchedFilePolicy;
+
+$pipeline = (new Pipeline())
+    ->exclude('php', '.blade.php')
+    ->transform($transformer, pattern: Pattern::ext('php'));
+
+$runner = new BuildRunner($pipeline, UnmatchedFilePolicy::Copy);
+$result = $runner->buildDirectory(__DIR__ . '/src', __DIR__ . '/build/src');
+```
+
+- **`BuildRunner::__construct(Pipeline $pipeline, UnmatchedFilePolicy $unmatched = UnmatchedFilePolicy::Copy)`**:
+  - `UnmatchedFilePolicy::Copy` (default): copies unmatched files atomically to the output directory so relative includes and non-PHP assets continue to work from the built tree.
+  - `UnmatchedFilePolicy::Skip`: omits unmatched files from the output.
+- **`buildFile(string $sourcePath, string $targetPath): BuildFileOutcome`**:
+  - Builds a single file and returns `BuildFileOutcome::Transformed`, `Copied`, or `Skipped`.
+  - Writes outputs through a temporary file in the target directory and atomically renames it into place. On failure, the temporary file is removed and any existing target file remains intact.
+  - Rejects missing source files and in-place overwrites (`$sourcePath` resolving to the same file as `$targetPath`) with `InvalidArgumentException`.
+  - Closes both the final stream and any underlying source handles opened by the internal file loader.
+- **`buildDirectory(string $sourceDir, string $targetDir): BuildResult`**:
+  - Recursively processes files in deterministic sorted relative-path order and returns a `BuildResult` (`$transformed`, `$copied`, `$skipped` lists of `/`-normalized relative paths).
+  - Rejects missing source directories and target directories that are the same as or nested inside `$sourceDir` with `InvalidArgumentException`.
+  - Does not delete pre-existing unrelated files in `$targetDir`; clean the output directory beforehand if a clean rebuild is required.
+- **`__FILE__`, `__DIR__`, and stack traces**:
+  - Built files are plain PHP files executed from `$targetDir`, so `__FILE__`, `__DIR__`, and stack traces reflect the built output paths.
 
 ---
 
@@ -389,6 +427,7 @@ The following classes are `@internal` and not part of the public backward-compat
 - `StreamPreprocess\Pipeline\FileStreamWrapper` (public only so PHP's stream wrapper subsystem can instantiate and invoke it)
 - `StreamPreprocess\Pipeline\Pipe::resolve()`
 - `StreamPreprocess\Pipeline\Pipe::process()`
+- `StreamPreprocess\Pipeline\Internal\FileLoader`
 - `StreamPreprocess\Pipeline\Internal\FileWrapperState`
 - `StreamPreprocess\Pipeline\Internal\NativeStreamOpenException`
 - `StreamPreprocess\Pipeline\Internal\Pipeline`
