@@ -10,6 +10,7 @@ This document describes the public API of `stream-preprocess/pipeline` (`StreamP
   - [Execution Order](#execution-order)
   - [Middleware Wrapping Order](#middleware-wrapping-order)
 - [Registration & Lifecycle (`Pipe`)](#registration--lifecycle-pipe)
+- [Standalone Pipeline (`Pipeline`)](#standalone-pipeline-pipeline)
 - [Priority Phases (`Priority`)](#priority-phases-priority)
 - [Request & Response (`StreamRequest`, `StreamResponse`)](#request--response-streamrequest-streamresponse)
   - [`StreamRequest`](#streamrequest)
@@ -124,6 +125,35 @@ Clears all registered handlers, resets `ExtRegistry` exclusions, and restores PH
 - The first call to `Pipe::before()`, `Pipe::middleware()`, or `Pipe::transform()` unregisters PHP's current `file://` wrapper and registers `FileStreamWrapper`.
 - If another custom `file://` wrapper was registered before `Pipe`, it is replaced. `Pipe::reset()` restores PHP's built-in `plainfile` wrapper—it does **not** restore a previously registered custom wrapper.
 - Call `Pipe::reset()` in test `tearDown()` hooks or long-running worker cleanup when the pipeline should no longer intercept reads.
+
+---
+
+## Standalone Pipeline (`Pipeline`)
+
+Namespace: `StreamPreprocess\Pipeline\Pipeline` (`final class`)
+
+`Pipeline` provides an instantiable, runner-agnostic pipeline definition. Unlike `Pipe`, it never registers a global `file://` stream wrapper and does not read from the process-global `ExtRegistry`.
+
+```php
+$pipeline = (new Pipeline())
+    ->exclude('php', '.blade.php')
+    ->before($before, Priority::Normal, Pattern::ext('php'))
+    ->middleware($middleware, Priority::Normal, Pattern::ext('php'))
+    ->transform($transformer, Priority::Final, Pattern::ext('php'));
+```
+
+- **Registration & local exclusions** (all return `$this` for chaining):
+  - `before(Closure $before, int|Priority $priority = Priority::Normal, ?PathPatternInterface $pattern = null): self`
+  - `middleware(MiddlewareInterface|Closure $middleware, int|Priority $priority = Priority::Normal, ?PathPatternInterface $pattern = null): self`
+  - `transform(TransformerInterface|Closure $transformer, int|Priority $priority = Priority::Normal, ?PathPatternInterface $pattern = null): self`
+  - `exclude(string $extension, string $suffix): self` — registers a local suffix exclusion for `Pattern::ext()` matching on this instance (normalizes leading `.` and case, matching `ExtRegistry` rules).
+  - `reset(): void` — clears all handlers and local exclusions on this instance without affecting other `Pipeline` instances, `Pipe`, or `ExtRegistry`.
+- **Matching & execution**:
+  - `matches(?PathPatternInterface $pattern, string $path): bool` — evaluates `$pattern` using this instance's local exclusions (`null` matches every path).
+  - `resolve(string $path, HandlerInterface $loader): ?HandlerInterface` — matches handlers against `$path` using a snapshot of current registrations and local exclusions. Returns `null` when no handler matches (allowing callers such as autoloaders or builders to take a fast bypass path), or a reusable `HandlerInterface` wrapping `$loader`.
+  - `process(StreamRequest $request, HandlerInterface $loader): StreamResponse` — runs matching handlers for `$request`, or delegates directly to `$loader->handle($request)` when no handler matches.
+
+Because `Pipeline` does not own the underlying source I/O, callers provide the terminal `HandlerInterface $loader` and remain responsible for closing any underlying resources opened by `$loader` if downstream handlers replace the returned stream.
 
 ---
 
@@ -354,5 +384,7 @@ The following classes are `@internal` and not part of the public backward-compat
 
 - `StreamPreprocess\Pipeline\FileStreamWrapper` (public only so PHP's stream wrapper subsystem can instantiate and invoke it)
 - `StreamPreprocess\Pipeline\Pipe::resolve()`
+- `StreamPreprocess\Pipeline\Pipe::process()`
 - `StreamPreprocess\Pipeline\Internal\FileWrapperState`
 - `StreamPreprocess\Pipeline\Internal\NativeStreamOpenException`
+- `StreamPreprocess\Pipeline\Internal\Pipeline`
