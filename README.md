@@ -136,6 +136,36 @@ Pipe::transform(
 
 See the [API & Behavior Reference](docs/api.md) for all classes, interfaces, pattern combinators, and lazy stream methods.
 
+### Standalone `Pipeline` and execution runners
+
+To keep pipeline definitions independent of the process-global `file://` wrapper and `ExtRegistry`, build a `Pipeline` instance with local exclusions and pass it to the execution mode you need:
+
+```php
+<?php
+
+use StreamPreprocess\Pipeline\Pattern;
+use StreamPreprocess\Pipeline\Pipe;
+use StreamPreprocess\Pipeline\Pipeline;
+use StreamPreprocess\Pipeline\Runner\AutoloaderRunner;
+use StreamPreprocess\Pipeline\Runner\BuildRunner;
+
+$pipeline = (new Pipeline())
+    ->exclude('php', '.blade.php')
+    ->transform($transformer, pattern: Pattern::ext('php'));
+
+// 1. Stream wrapper mode (process-global file:// interception)
+Pipe::attach($pipeline);
+
+// 2. Ahead-of-time build mode (writes transformed tree to disk)
+(new BuildRunner($pipeline))->buildDirectory(__DIR__ . '/src', __DIR__ . '/build/src');
+
+// 3. Autoloader mode (hooks class autoloading without replacing file://)
+$autoloader = new AutoloaderRunner($pipeline, $composerLoader->findFile(...), __DIR__ . '/var/cache');
+$autoloader->register();
+```
+
+See [Standalone Pipeline](docs/api.md#standalone-pipeline-pipeline), [Build Runner](docs/api.md#build-runner-runnerbuildrunner), and [Autoloader Runner](docs/api.md#autoloader-runner-runnerautoloaderrunner) for details and mode-specific caveats.
+
 ## Key Behaviors & Caveats
 
 - **Read-only interception**: Writable and read/write modes (`w`, `a`, `c`, `x`, and any `+` mode such as `r+`) bypass all handlers and operate directly on the native filesystem.
