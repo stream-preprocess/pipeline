@@ -120,7 +120,7 @@ final readonly class BuildRunner
             throw new InvalidArgumentException('Target directory must not be the same as or inside source directory: ' . $targetDir);
         }
 
-        AtomicFileWriter::ensureDirectory($targetDir);
+        AtomicFileWriter::ensureDirectory($resolvedTarget);
 
         $relativePaths = $this->collectRelativeFiles($realSource);
         $transformed = [];
@@ -129,7 +129,7 @@ final readonly class BuildRunner
 
         foreach ($relativePaths as $relativePath) {
             $sourceFile = $realSource . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $relativePath);
-            $targetFile = rtrim($targetDir, '/\\') . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $relativePath);
+            $targetFile = rtrim($resolvedTarget, '/\\') . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $relativePath);
             $outcome = $this->buildFile($sourceFile, $targetFile);
             match ($outcome) {
                 BuildFileOutcome::Transformed => $transformed[] = $relativePath,
