@@ -188,13 +188,14 @@ $result = $runner->buildDirectory(__DIR__ . '/src', __DIR__ . '/build/src');
   - `UnmatchedFilePolicy::Skip`: omits unmatched files from the output.
 - **`buildFile(string $sourcePath, string $targetPath): BuildFileOutcome`**:
   - Builds a single file and returns `BuildFileOutcome::Transformed`, `Copied`, or `Skipped`.
-  - Writes outputs through a temporary file in the target directory and atomically renames it into place. On failure, the temporary file is removed and any existing target file remains intact.
-  - Rejects missing source files and in-place overwrites (`$sourcePath` resolving to the same file as `$targetPath`) with `InvalidArgumentException`.
-  - Closes both the final stream and any underlying source handles opened by the internal file loader.
+  - Writes outputs through a temporary file in the target directory (respecting the process `umask`, and preserving source permissions on `Copied` files) and atomically renames it into place. On failure, the temporary file is removed and any existing target file remains intact.
+  - Rejects unreadable/missing source files, empty or directory target paths, and in-place overwrites (`$sourcePath` resolving to the same file as `$targetPath`) with `InvalidArgumentException`.
+  - Reads source files bypassing any active global `Pipe` stream wrapper, and closes both the final stream and any underlying source handles opened by the internal file loader.
 - **`buildDirectory(string $sourceDir, string $targetDir): BuildResult`**:
   - Recursively processes files in deterministic sorted relative-path order and returns a `BuildResult` (`$transformed`, `$copied`, `$skipped` lists of `/`-normalized relative paths).
-  - Rejects missing source directories and target directories that are the same as or nested inside `$sourceDir` with `InvalidArgumentException`.
-  - Does not delete pre-existing unrelated files in `$targetDir`; clean the output directory beforehand if a clean rebuild is required.
+  - Rejects missing source directories, empty or file target paths, and target directories that are the same as or nested inside `$sourceDir` (including after normalizing `.` / `..` segments) with `InvalidArgumentException`.
+  - Symlinked directories inside `$sourceDir` are not traversed; symlinked files are dereferenced into regular output files; empty subdirectories are not recreated.
+  - Files are written incrementally as they succeed; if an error occurs mid-build, earlier files remain written in `$targetDir`. Pre-existing unrelated files in `$targetDir` are not deleted—clean the output directory beforehand if a clean rebuild is required.
 - **`__FILE__`, `__DIR__`, and stack traces**:
   - Built files are plain PHP files executed from `$targetDir`, so `__FILE__`, `__DIR__`, and stack traces reflect the built output paths.
 
@@ -225,14 +226,15 @@ $runner->register();
 
 - **`AutoloaderRunner::__construct(Pipeline $pipeline, Closure $fileResolver, string $cacheDir)`**:
   - `$fileResolver` has signature `Closure(string): (string|false|null)`, matching Composer's `ClassLoader::findFile(...)` directly with zero Composer dependency.
-  - Throws `InvalidArgumentException` if `$cacheDir` is empty.
+  - Throws `InvalidArgumentException` if `$cacheDir` is empty/whitespace or points to an existing regular file.
 - **`register(bool $prepend = true): void` / `unregister(): void` / `isRegistered(): bool`**:
   - Prepends the autoloader by default so it runs ahead of existing autoloaders such as Composer. Both `register()` and `unregister()` are idempotent.
 - **`loadClass(string $class): bool`**:
-  - Returns `false` without invoking `$fileResolver` if `$class` is already declared (class, interface, trait, or enum).
+  - Returns `false` without invoking `$fileResolver` if `$class` is already declared (class, interface, trait, or enum), or if a transformation is already in progress on the current Fiber (per-Fiber re-entrancy guard, allowing handler dependencies such as `nikic/php-parser` to be loaded normally by the underlying autoloader).
   - Returns `false` (delegating to subsequent autoloaders) if `$fileResolver` returns `false`, `null`, an empty string, or a non-existent path.
   - When no handler matches (`Pipeline::resolve()` returns `null`), requires the original file directly without touching `$cacheDir`.
-  - When handlers match, transforms the source, writes it atomically into `$cacheDir`, and requires the cached file in an isolated static scope. Transformation errors propagate without leaving partial cache files behind.
+  - When handlers match, transforms the source, writes it atomically to a content-addressed file in `$cacheDir` (skipping the write when an identical cached file already exists), and requires the cached file in an isolated static scope after leaving the re-entrancy guard (so parent classes and implemented interfaces loaded during `require_once` are still preprocessed). Transformation errors propagate without leaving partial cache files behind.
+  - Returns `true` only if `$class` is declared after requiring the file.
 - **Scope & caveats**:
   - Only autoloaded class/interface/trait/enum files are intercepted; raw `include`/`require` calls and non-class function files are not covered.
   - Transformed classes are required from `$cacheDir`, so `__FILE__` and `__DIR__` inside transformed classes reflect the cached file path, whereas unmatched classes retain their original path.

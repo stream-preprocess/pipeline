@@ -18,12 +18,17 @@ use StreamPreprocess\Pipeline\Runner\BuildRunner;
 use StreamPreprocess\Pipeline\Runner\UnmatchedFilePolicy;
 use function array_diff;
 use function array_values;
+use function basename;
+use function chmod;
+use function dirname;
 use function file_exists;
 use function file_get_contents;
 use function file_put_contents;
+use function fileperms;
 use function fopen;
 use function fwrite;
 use function is_dir;
+use function is_int;
 use function is_resource;
 use function mkdir;
 use function rewind;
@@ -34,6 +39,7 @@ use function stream_context_create;
 use function stream_get_contents;
 use function strlen;
 use function sys_get_temp_dir;
+use function umask;
 use function uniqid;
 use function unlink;
 
@@ -41,11 +47,14 @@ use function unlink;
 #[CoversClass(BuildResult::class)]
 #[CoversClass(AtomicFileWriter::class)]
 #[CoversClass(FileLoader::class)]
+#[UsesClass(FileStreamWrapper::class)]
+#[UsesClass(Pipe::class)]
 #[UsesClass(Pipeline::class)]
 #[UsesClass(Internal\Pipeline::class)]
 #[UsesClass(Pattern::class)]
 #[UsesClass(Pattern\Ext::class)]
 #[UsesClass(Pattern\ExtRegistry::class)]
+#[UsesClass(Pattern\Suffix::class)]
 #[UsesClass(StreamRequest::class)]
 #[UsesClass(StreamResponse::class)]
 final class BuildRunnerTest extends TestCase
@@ -193,11 +202,27 @@ final class BuildRunnerTest extends TestCase
         } catch (InvalidArgumentException $error) {
             $this->assertStringContainsString('must not be the same', $error->getMessage());
         }
+
+        try {
+            $runner->buildFile($existingFile, '   ');
+            self::fail('Empty target path must be rejected.');
+        } catch (InvalidArgumentException $error) {
+            $this->assertStringContainsString('must not be empty', $error->getMessage());
+        }
+
+        try {
+            $runner->buildFile($existingFile, $sourceDir);
+            self::fail('Directory target path must be rejected.');
+        } catch (InvalidArgumentException $error) {
+            $this->assertStringContainsString('must not be a directory', $error->getMessage());
+        }
     }
 
-    public function testBuildDirectoryRejectsMissingSourceAndSameOrNestedTarget(): void
+    public function testBuildDirectoryRejectsMissingSourceInvalidTargetAndDotDotNesting(): void
     {
         $sourceDir = $this->createTemporaryDirectory('build-invalid-dir-');
+        $existingFile = $sourceDir . '/file.txt';
+        $this->assertNotFalse(file_put_contents($existingFile, 'x'));
         $runner = new BuildRunner(new Pipeline());
 
         try {
@@ -205,6 +230,20 @@ final class BuildRunnerTest extends TestCase
             self::fail('Missing source directory must be rejected.');
         } catch (InvalidArgumentException $error) {
             $this->assertStringContainsString('does not exist', $error->getMessage());
+        }
+
+        try {
+            $runner->buildDirectory($sourceDir, '  ');
+            self::fail('Empty target directory must be rejected.');
+        } catch (InvalidArgumentException $error) {
+            $this->assertStringContainsString('must not be empty', $error->getMessage());
+        }
+
+        try {
+            $runner->buildDirectory($sourceDir, $existingFile);
+            self::fail('File target directory must be rejected.');
+        } catch (InvalidArgumentException $error) {
+            $this->assertStringContainsString('existing file', $error->getMessage());
         }
 
         try {
@@ -219,6 +258,117 @@ final class BuildRunnerTest extends TestCase
             self::fail('Target directory inside source directory must be rejected.');
         } catch (InvalidArgumentException $error) {
             $this->assertStringContainsString('must not be the same', $error->getMessage());
+        }
+
+        // Dot-dot traversal through a non-existent sibling back into sourceDir must also be rejected.
+        $traversalTarget = dirname($sourceDir) . '/nonexistent/../' . basename($sourceDir) . '/out';
+        try {
+            $runner->buildDirectory($sourceDir, $traversalTarget);
+            self::fail('Dot-dot traversal back into source directory must be rejected.');
+        } catch (InvalidArgumentException $error) {
+            $this->assertStringContainsString('must not be the same', $error->getMessage());
+        }
+    }
+
+    public function testBuildDirectoryAllowsDotDotEscapeOutsideSourceDirectory(): void
+    {
+        $sourceDir = $this->createTemporaryDirectory('build-escape-src-');
+        $outsideTarget = dirname($sourceDir) . '/build-escape-out-' . uniqid('', true);
+        $this->temporaryDirectories[] = $outsideTarget;
+
+        $runner = new BuildRunner(new Pipeline());
+        $result = $runner->buildDirectory($sourceDir, $sourceDir . '/nonexistent/../../' . basename($outsideTarget));
+
+        $this->assertTrue(is_dir($outsideTarget));
+        $this->assertSame([], $result->transformed);
+    }
+
+    public function testBuildPreservesCopyPermissionsRespectsUmaskAndCleansTempFileOnRenameFailure(): void
+    {
+        $sourceDir = $this->createTemporaryDirectory('build-perms-src-');
+        $targetDir = $this->createTemporaryDirectory('build-perms-out-');
+        $script = $sourceDir . '/console';
+        $phpFile = $sourceDir . '/App.php';
+        $this->assertNotFalse(file_put_contents($script, "#!/usr/bin/env php\n"));
+        $this->assertTrue(chmod($script, 0755));
+        $this->assertNotFalse(file_put_contents($phpFile, '<?php final class App {}'));
+
+        $previousUmask = umask(0022);
+        try {
+            $pipeline = (new Pipeline())
+                ->transform(function (StreamResponse $response): StreamResponse {
+                    $contents = stream_get_contents($response->getStream());
+                    $this->assertNotFalse($contents);
+
+                    return $response->withResource($this->memoryStream(str_replace('final class ', 'class ', $contents)));
+                }, pattern: Pattern::ext('php'));
+
+            $runner = new BuildRunner($pipeline);
+            $this->assertSame(BuildFileOutcome::Copied, $runner->buildFile($script, $targetDir . '/console'));
+            $this->assertSame(BuildFileOutcome::Transformed, $runner->buildFile($phpFile, $targetDir . '/App.php'));
+
+            $copiedPerms = fileperms($targetDir . '/console');
+            $builtPerms = fileperms($targetDir . '/App.php');
+            $this->assertTrue(is_int($copiedPerms));
+            $this->assertTrue(is_int($builtPerms));
+            $this->assertSame(0755, $copiedPerms & 0777);
+            $this->assertSame(0644, $builtPerms & 0777);
+        } finally {
+            umask($previousUmask);
+        }
+
+        // Verify AtomicFileWriter cleans up temp file when rename fails (target is an existing directory).
+        $blockingDir = $targetDir . '/blocking';
+        $this->assertTrue(mkdir($blockingDir));
+        try {
+            AtomicFileWriter::write($blockingDir, 'data');
+            self::fail('Writing over an existing directory must fail.');
+        } catch (RuntimeException $error) {
+            $this->assertStringContainsString('Unable to move file', $error->getMessage());
+        }
+        $entries = scandir($targetDir);
+        $this->assertNotFalse($entries);
+        $this->assertSame(['App.php', 'blocking', 'console'], array_values(array_diff($entries, ['.', '..'])));
+    }
+
+    public function testBuildRunnerBypassesActiveGlobalPipeWrapper(): void
+    {
+        $sourceDir = $this->createTemporaryDirectory('build-bypass-src-');
+        $targetDir = $this->createTemporaryDirectory('build-bypass-out-');
+        $phpFile = $sourceDir . '/Sample.php';
+        $txtFile = $sourceDir . '/note.txt';
+        $this->assertNotFalse(file_put_contents($phpFile, 'base'));
+        $this->assertNotFalse(file_put_contents($txtFile, 'plain'));
+
+        Pipe::transform(function (StreamResponse $response): StreamResponse {
+            $contents = stream_get_contents($response->getStream());
+            $this->assertNotFalse($contents);
+
+            return $response->withResource($this->memoryStream($contents . ':global'));
+        }, pattern: Pattern::suffix($phpFile));
+        Pipe::transform(function (StreamResponse $response): StreamResponse {
+            $contents = stream_get_contents($response->getStream());
+            $this->assertNotFalse($contents);
+
+            return $response->withResource($this->memoryStream($contents . ':global'));
+        }, pattern: Pattern::suffix($txtFile));
+
+        try {
+            $pipeline = (new Pipeline())
+                ->transform(function (StreamResponse $response): StreamResponse {
+                    $contents = stream_get_contents($response->getStream());
+                    $this->assertNotFalse($contents);
+
+                    return $response->withResource($this->memoryStream($contents . ':local'));
+                }, pattern: Pattern::ext('php'));
+
+            $runner = new BuildRunner($pipeline);
+            $runner->buildDirectory($sourceDir, $targetDir);
+
+            $this->assertSame('base:local', file_get_contents($targetDir . '/Sample.php'));
+            $this->assertSame('plain', file_get_contents($targetDir . '/note.txt'));
+        } finally {
+            Pipe::reset();
         }
     }
 
@@ -255,7 +405,7 @@ final class BuildRunnerTest extends TestCase
 
         $missingResponse = $loader->handle(new StreamRequest($sourceDir . '/missing.txt', 'rb'));
         $this->expectException(RuntimeException::class);
-        @$missingResponse->getStream();
+        $missingResponse->getStream();
     }
 
     private function createTemporaryDirectory(string $prefix): string

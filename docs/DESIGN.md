@@ -96,7 +96,7 @@ final class Pipe
 }
 ```
 
-`FileStreamWrapper` and `Pipe::resolve()` are internal implementation details. Their public visibility allows PHP's stream wrapper machinery and the pipeline to invoke them; applications should register handlers through `Pipe` or a standalone `Pipeline` instead.
+`FileStreamWrapper`, `Pipe::resolve()`, `Pipe::process()`, and classes under `StreamPreprocess\Pipeline\Internal\` are internal implementation details (see [Internal Types](api.md#internal-types)). Applications should register handlers through `Pipe` or a standalone `Pipeline` instead.
 
 For execution modes that do not want process-global `file://` wrapper side effects (such as custom autoloaders, build/AOT runners, or isolated profiles), `StreamPreprocess\Pipeline\Pipeline` exposes the same 4-layer model as an instantiable definition with local extension exclusions (`exclude()`), `resolve(string $path, HandlerInterface $loader): ?HandlerInterface`, and `process(StreamRequest $request, HandlerInterface $loader): StreamResponse`. Built-in runners live in `StreamPreprocess\Pipeline\Runner` (`BuildRunner` and `AutoloaderRunner`), and a standalone `Pipeline` can also be attached to the global `file://` wrapper via `Pipe::attach()`.
 

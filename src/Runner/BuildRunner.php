@@ -14,14 +14,19 @@ use StreamPreprocess\Pipeline\Internal\AtomicFileWriter;
 use StreamPreprocess\Pipeline\Internal\FileLoader;
 use StreamPreprocess\Pipeline\Pipeline;
 use StreamPreprocess\Pipeline\StreamRequest;
+use function array_pop;
 use function array_reverse;
 use function basename;
 use function dirname;
+use function explode;
 use function fclose;
+use function getcwd;
 use function implode;
 use function is_dir;
 use function is_file;
+use function is_readable;
 use function is_resource;
+use function preg_match;
 use function realpath;
 use function rtrim;
 use function sort;
@@ -30,6 +35,7 @@ use function str_starts_with;
 use function stream_get_contents;
 use function strlen;
 use function substr;
+use function trim;
 use const DIRECTORY_SEPARATOR;
 
 /**
@@ -49,8 +55,14 @@ final readonly class BuildRunner
 
     public function buildFile(string $sourcePath, string $targetPath): BuildFileOutcome
     {
-        if (!is_file($sourcePath)) {
+        if (!is_file($sourcePath) || !is_readable($sourcePath)) {
             throw new InvalidArgumentException('Source path is not a readable file: ' . $sourcePath);
+        }
+        if (trim($targetPath) === '') {
+            throw new InvalidArgumentException('Target path must not be empty.');
+        }
+        if (is_dir($targetPath)) {
+            throw new InvalidArgumentException('Target path must not be a directory: ' . $targetPath);
         }
         $realSource = realpath($sourcePath);
         $realTarget = realpath($targetPath);
@@ -92,6 +104,12 @@ final readonly class BuildRunner
     {
         if (!is_dir($sourceDir)) {
             throw new InvalidArgumentException('Source directory does not exist: ' . $sourceDir);
+        }
+        if (trim($targetDir) === '') {
+            throw new InvalidArgumentException('Target directory must not be empty.');
+        }
+        if (is_file($targetDir)) {
+            throw new InvalidArgumentException('Target directory path is an existing file: ' . $targetDir);
         }
         $realSource = realpath($sourceDir);
         if ($realSource === false) {
@@ -151,8 +169,14 @@ final readonly class BuildRunner
         if ($real !== false) {
             return $real;
         }
+        $normalized = $this->normalizeLexicalPath($path);
+        $realNormalized = realpath($normalized);
+        if ($realNormalized !== false) {
+            return $realNormalized;
+        }
+
         $missingSegments = [];
-        $current = rtrim($path, '/\\');
+        $current = rtrim($normalized, '/\\');
         while ($current !== '' && realpath($current) === false) {
             $parent = dirname($current);
             if ($parent === $current) {
@@ -168,6 +192,39 @@ final readonly class BuildRunner
         }
 
         return rtrim($base, '/\\') . DIRECTORY_SEPARATOR . implode(DIRECTORY_SEPARATOR, array_reverse($missingSegments));
+    }
+
+    private function normalizeLexicalPath(string $path): string
+    {
+        $path = str_replace('\\', '/', $path);
+        $prefix = '';
+        if (str_starts_with($path, '/')) {
+            $prefix = '/';
+            $rest = substr($path, 1);
+        } elseif (preg_match('/^[A-Za-z]:\//', $path) === 1) {
+            $prefix = substr($path, 0, 3);
+            $rest = substr($path, 3);
+        } else {
+            $cwd = getcwd();
+            if ($cwd !== false) {
+                return $this->normalizeLexicalPath($cwd . '/' . $path);
+            }
+            $rest = $path;
+        }
+
+        $segments = [];
+        foreach (explode('/', $rest) as $segment) {
+            if ($segment === '' || $segment === '.') {
+                continue;
+            }
+            if ($segment === '..') {
+                array_pop($segments);
+                continue;
+            }
+            $segments[] = $segment;
+        }
+
+        return $prefix . implode('/', $segments);
     }
 
     private function isSameOrNestedPath(string $basePath, string $candidatePath): bool

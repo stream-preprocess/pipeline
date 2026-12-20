@@ -16,6 +16,7 @@ use StreamPreprocess\Pipeline\Internal\FileLoader;
 use StreamPreprocess\Pipeline\Internal\FileWrapperState;
 use StreamPreprocess\Pipeline\Runner\AutoloaderRunner;
 use function array_diff;
+use function array_values;
 use function class_exists;
 use function file_put_contents;
 use function fopen;
@@ -28,6 +29,7 @@ use function rmdir;
 use function scandir;
 use function spl_autoload_register;
 use function spl_autoload_unregister;
+use function str_repeat;
 use function str_replace;
 use function stream_get_contents;
 use function strlen;
@@ -38,6 +40,7 @@ use function unlink;
 #[CoversClass(AutoloaderRunner::class)]
 #[UsesClass(AtomicFileWriter::class)]
 #[UsesClass(FileLoader::class)]
+#[UsesClass(FileStreamWrapper::class)]
 #[UsesClass(Pipeline::class)]
 #[UsesClass(Internal\Pipeline::class)]
 #[UsesClass(Pattern::class)]
@@ -85,9 +88,12 @@ final class AutoloaderRunnerTest extends TestCase
             "<?php\nnamespace StreamPreprocess\\Pipeline;\nfinal class AutoloadFallbackSample {}\n",
         ));
 
-        $fallbackCalls = 0;
-        $fallbackLoader = static function (string $class) use ($fallbackClass, $fallbackFile, $matchedClass, $matchedFile, &$fallbackCalls): void {
-            ++$fallbackCalls;
+        $fallbackInvoked = new class() {
+            /** @var list<string> */
+            public array $classes = [];
+        };
+        $fallbackLoader = static function (string $class) use ($fallbackClass, $fallbackFile, $matchedClass, $matchedFile, $fallbackInvoked): void {
+            $fallbackInvoked->classes[] = $class;
             if ($class === $fallbackClass) {
                 require_once $fallbackFile;
             } elseif ($class === $matchedClass) {
@@ -145,9 +151,142 @@ final class AutoloaderRunnerTest extends TestCase
         $this->assertTrue($unmatchedReflection->isFinal());
         $this->assertSame(realpath($unmatchedFile), $unmatchedReflection->getConstant('FILE'));
 
-        // Fallback class was delegated to the existing autoloader.
+        // Fallback class was delegated to the existing autoloader; matched/unmatched did not leak to fallback.
         $this->assertTrue($this->reflectLoadedClass($fallbackClass)->isFinal());
-        $this->assertGreaterThanOrEqual(1, $fallbackCalls);
+        $this->assertContains($fallbackClass, $fallbackInvoked->classes);
+        $this->assertNotContains($matchedClass, $fallbackInvoked->classes);
+        $this->assertNotContains($unmatchedClass, $fallbackInvoked->classes);
+    }
+
+    public function testReentrancyDuringTransformDelegatesDependencyWhileTransformingParentClass(): void
+    {
+        $sourceDir = $this->createTemporaryDirectory('autoload-reenter-src-');
+        $cacheDir = $this->createTemporaryDirectory('autoload-reenter-cache-');
+
+        $depClass = 'StreamPreprocess\\Pipeline\\AutoloadTransformDep';
+        $parentClass = 'StreamPreprocess\\Pipeline\\AutoloadParentSample';
+        $childClass = 'StreamPreprocess\\Pipeline\\AutoloadChildSample';
+
+        $depFile = $sourceDir . '/AutoloadTransformDep.php';
+        $parentFile = $sourceDir . '/AutoloadParentSample.php';
+        $childFile = $sourceDir . '/AutoloadChildSample.php';
+
+        $this->assertNotFalse(file_put_contents(
+            $depFile,
+            "<?php\nnamespace StreamPreprocess\\Pipeline;\nfinal class AutoloadTransformDep { public static function strip(string \$s): string { return str_replace('final class ', 'class ', \$s); } }\n",
+        ));
+        $this->assertNotFalse(file_put_contents(
+            $parentFile,
+            "<?php\nnamespace StreamPreprocess\\Pipeline;\nfinal class AutoloadParentSample {}\n",
+        ));
+        $this->assertNotFalse(file_put_contents(
+            $childFile,
+            "<?php\nnamespace StreamPreprocess\\Pipeline;\nfinal class AutoloadChildSample extends AutoloadParentSample {}\n",
+        ));
+
+        $classMap = [
+            $depClass => $depFile,
+            $parentClass => $parentFile,
+            $childClass => $childFile,
+        ];
+        $composerLikeLoader = static function (string $class) use ($classMap): void {
+            if (isset($classMap[$class])) {
+                require_once $classMap[$class];
+            }
+        };
+
+        $pipeline = (new Pipeline())
+            ->transform(function (StreamResponse $response) use ($depClass): StreamResponse {
+                $source = stream_get_contents($response->getStream());
+                $this->assertNotFalse($source);
+                // Triggers autoloading of $depClass while inside transform().
+                $this->assertTrue(class_exists($depClass));
+                /** @var callable(string): string $stripper */
+                $stripper = [$depClass, 'strip'];
+
+                return $response->withResource($this->memoryStream($stripper($source)));
+            }, pattern: Pattern::ext('php'));
+
+        $runner = new AutoloaderRunner(
+            $pipeline,
+            static fn (string $class): string|false => $classMap[$class] ?? false,
+            $cacheDir,
+        );
+
+        spl_autoload_register($composerLikeLoader);
+        $runner->register();
+        try {
+            $this->assertTrue(class_exists($childClass));
+        } finally {
+            $runner->unregister();
+            spl_autoload_unregister($composerLikeLoader);
+        }
+
+        // Dependency loaded during transform bypassed preprocessing (remained final).
+        $this->assertTrue($this->reflectLoadedClass($depClass)->isFinal());
+        // Both child and its parent (loaded during require_once after transform finished) were transformed.
+        $this->assertFalse($this->reflectLoadedClass($parentClass)->isFinal());
+        $this->assertFalse($this->reflectLoadedClass($childClass)->isFinal());
+    }
+
+    public function testContentAddressedCacheAvoidsCollisionsHandlesLongFilenamesAndReturnsFalseWhenUndeclared(): void
+    {
+        $sourceDir = $this->createTemporaryDirectory('autoload-cache-src-');
+        $cacheDir = $this->createTemporaryDirectory('autoload-cache-out-');
+
+        $longBase = str_repeat('a', 200) . '.php';
+        $longFile = $sourceDir . '/' . $longBase;
+        $longClass = 'StreamPreprocess\\Pipeline\\AutoloadLongFileSample';
+        $this->assertNotFalse(file_put_contents(
+            $longFile,
+            "<?php\nnamespace StreamPreprocess\\Pipeline;\nfinal class AutoloadLongFileSample {}\n",
+        ));
+
+        $emptyFile = $sourceDir . '/EmptyDeclaration.php';
+        $this->assertNotFalse(file_put_contents($emptyFile, "<?php\n// declares nothing\n"));
+
+        $pipelineA = (new Pipeline())
+            ->transform(function (StreamResponse $response): StreamResponse {
+                $source = stream_get_contents($response->getStream());
+                $this->assertNotFalse($source);
+
+                return $response->withResource($this->memoryStream(str_replace('final class ', 'class ', $source)));
+            }, pattern: Pattern::ext('php'));
+
+        $pipelineB = (new Pipeline())
+            ->transform(function (StreamResponse $response): StreamResponse {
+                $source = stream_get_contents($response->getStream());
+                $this->assertNotFalse($source);
+
+                return $response->withResource($this->memoryStream($source . "\n// variant B\n"));
+            }, pattern: Pattern::ext('php'));
+
+        $runnerA = new AutoloaderRunner(
+            $pipelineA,
+            static fn (string $class): ?string => match ($class) {
+                $longClass => $longFile,
+                'StreamPreprocess\\Pipeline\\MissingDecl' => $emptyFile,
+                default => null,
+            },
+            $cacheDir,
+        );
+        $runnerB = new AutoloaderRunner(
+            $pipelineB,
+            static fn (string $class): ?string => $class === 'StreamPreprocess\\Pipeline\\MissingDecl' ? $emptyFile : null,
+            $cacheDir,
+        );
+
+        $this->assertTrue($runnerA->loadClass($longClass));
+        $this->assertFalse($this->reflectLoadedClass($longClass)->isFinal());
+
+        // File included without declaring the requested class returns false, and different transforms use distinct cache entries.
+        $this->assertFalse($runnerA->loadClass('StreamPreprocess\\Pipeline\\MissingDecl'));
+        $this->assertFalse($runnerB->loadClass('StreamPreprocess\\Pipeline\\MissingDecl'));
+
+        $entries = scandir($cacheDir);
+        $this->assertNotFalse($entries);
+        $cachedFiles = array_values(array_diff($entries, ['.', '..']));
+        $this->assertCount(3, $cachedFiles);
     }
 
     public function testLoadClassSkipsAlreadyDeclaredClassAndMissingFiles(): void
@@ -208,10 +347,21 @@ final class AutoloaderRunnerTest extends TestCase
         $this->assertSame([], array_diff($entries, ['.', '..']));
     }
 
-    public function testConstructorRejectsEmptyCacheDirectory(): void
+    public function testConstructorRejectsEmptyOrFileCacheDirectory(): void
     {
+        $dir = $this->createTemporaryDirectory('autoload-invalid-cache-');
+        $existingFile = $dir . '/not-a-dir';
+        $this->assertNotFalse(file_put_contents($existingFile, 'x'));
+
+        try {
+            new AutoloaderRunner(new Pipeline(), static fn (string $class): ?string => null, '   ');
+            self::fail('Whitespace-only cache directory must be rejected.');
+        } catch (InvalidArgumentException $error) {
+            $this->assertStringContainsString('must not be empty', $error->getMessage());
+        }
+
         $this->expectException(InvalidArgumentException::class);
-        new AutoloaderRunner(new Pipeline(), static fn (string $class): ?string => null, '');
+        new AutoloaderRunner(new Pipeline(), static fn (string $class): ?string => null, $existingFile);
     }
 
     /**

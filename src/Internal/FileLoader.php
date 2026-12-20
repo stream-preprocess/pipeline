@@ -5,11 +5,13 @@ declare(strict_types=1);
 namespace StreamPreprocess\Pipeline\Internal;
 
 use RuntimeException;
+use StreamPreprocess\Pipeline\FileStreamWrapper;
 use StreamPreprocess\Pipeline\HandlerInterface;
 use StreamPreprocess\Pipeline\StreamRequest;
 use StreamPreprocess\Pipeline\StreamResponse;
+use function error_clear_last;
+use function error_get_last;
 use function fclose;
-use function fopen;
 use function is_resource;
 
 /**
@@ -23,11 +25,16 @@ final class FileLoader implements HandlerInterface
     public function handle(StreamRequest $request): StreamResponse
     {
         return StreamResponse::fromLazy(function () use ($request) {
-            $stream = $request->context === null
-                ? fopen($request->path, $request->mode)
-                : fopen($request->path, $request->mode, false, $request->context);
+            error_clear_last();
+            $stream = @FileStreamWrapper::nativeOpen($request->path, $request->mode, $request->options, $request->context);
             if ($stream === false) {
-                throw new RuntimeException('Unable to open source file: ' . $request->path);
+                $detail = error_get_last()['message'] ?? null;
+                $message = 'Unable to open source file: ' . $request->path;
+                if ($detail !== null && $detail !== '') {
+                    $message .= ' (' . $detail . ')';
+                }
+
+                throw new RuntimeException($message);
             }
             $this->opened[] = $stream;
 
